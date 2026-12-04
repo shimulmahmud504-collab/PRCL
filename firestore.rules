@@ -1,0 +1,614 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // =========================================================================
+    // 1. Global Safety Net (Default Deny)
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // 2. Global Hardened Primitives & Tiered Identity Helpers
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email != null
+        && request.auth.token.email == 'shimulmahmud504@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerifiedUser()
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidCurrencyCode(code) {
+      return code in ['BDT', 'USD', 'USDT', 'EUR'];
+    }
+
+    function isValidAccountType(acc) {
+      return acc in ['demo', 'live'];
+    }
+
+    function isValidChartBgTheme(theme) {
+      return theme in [
+        'slate_dark',
+        'matte_black',
+        'blue_violet_mist',
+        'hex_grid',
+        'teal_purple_aurora',
+        'midnight_navy',
+        'top_spotlight',
+        'indigo_magenta',
+        'dark_cubes',
+        'bevel_charcoal',
+        'night_dune_road',
+        'mountain_mist_road',
+        'canyon_highway',
+        'black_pebbles',
+        'slate_plates'
+      ];
+    }
+
+    // =========================================================================
+    // 3. Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidAdminMember(data, docUid) {
+      return data.keys().hasAll(['uid', 'label', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'label', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == docUid
+        && isValidStr(data.label, 1, 64)
+        && isValidStr(data.grantedBy, 3, 128)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserAccount(data, docUid) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'currency', 'activeAccount',
+          'demoBalance', 'liveBalance', 'vaultBalance',
+          'riskFreeShields', 'boostCubesCount', 'kycVerified',
+          'status', 'tradeControlMode', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'currency', 'activeAccount',
+          'demoBalance', 'liveBalance', 'vaultBalance',
+          'riskFreeShields', 'boostCubesCount', 'kycVerified',
+          'status', 'tradeControlMode', 'chartBgTheme', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == docUid
+        && isValidStr(data.displayName, 1, 40)
+        && isValidCurrencyCode(data.currency)
+        && isValidAccountType(data.activeAccount)
+        && data.demoBalance is number && data.demoBalance >= 0 && data.demoBalance <= 100000000
+        && data.liveBalance is number && data.liveBalance >= 0 && data.liveBalance <= 100000000
+        && data.vaultBalance is number && data.vaultBalance >= 0 && data.vaultBalance <= 100000000
+        && data.riskFreeShields is number && data.riskFreeShields >= 0 && data.riskFreeShields <= 10000
+        && data.boostCubesCount is number && data.boostCubesCount >= 0 && data.boostCubesCount <= 1000
+        && data.kycVerified is bool
+        && data.status in ['active', 'suspended']
+        && data.tradeControlMode in ['normal', 'force_win', 'force_loss']
+        && (!('chartBgTheme' in data) || isValidChartBgTheme(data.chartBgTheme))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, docUid) {
+      return data.keys().hasAll(['uid', 'email', 'phone', 'fullName', 'country', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'fullName', 'country', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == docUid
+        && isValidStr(data.email, 0, 120)
+        && isValidStr(data.phone, 0, 32)
+        && isValidStr(data.fullName, 0, 80)
+        && isValidStr(data.country, 0, 60)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformConfig(data) {
+      return data.keys().hasAll([
+          'maintenanceMode', 'tradingEnabled', 'depositsEnabled', 'withdrawalsEnabled',
+          'globalPayoutBoost', 'globalVolatilityMultiplier', 'announcementText', 'brandName',
+          'minTradeAmount', 'maxTradeAmount', 'smartStatusUsdTarget',
+          'allowFreeShieldClaim', 'supportNote', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'maintenanceMode', 'tradingEnabled', 'depositsEnabled', 'withdrawalsEnabled',
+          'globalPayoutBoost', 'globalVolatilityMultiplier', 'announcementText', 'brandName',
+          'minTradeAmount', 'maxTradeAmount', 'smartStatusUsdTarget',
+          'allowFreeShieldClaim', 'supportNote', 'updatedAt'
+        ])
+        && data.maintenanceMode is bool
+        && data.tradingEnabled is bool
+        && data.depositsEnabled is bool
+        && data.withdrawalsEnabled is bool
+        && data.globalPayoutBoost is number && data.globalPayoutBoost >= -20 && data.globalPayoutBoost <= 20
+        && data.globalVolatilityMultiplier is number && data.globalVolatilityMultiplier >= 0.2 && data.globalVolatilityMultiplier <= 3.0
+        && isValidStr(data.announcementText, 0, 200)
+        && isValidStr(data.brandName, 1, 40)
+        && data.minTradeAmount is number && data.minTradeAmount >= 1 && data.minTradeAmount <= 100000
+        && data.maxTradeAmount is number && data.maxTradeAmount >= data.minTradeAmount && data.maxTradeAmount <= 10000000
+        && data.smartStatusUsdTarget is number && data.smartStatusUsdTarget >= 1 && data.smartStatusUsdTarget <= 100000
+        && data.allowFreeShieldClaim is bool
+        && isValidStr(data.supportNote, 0, 160)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCurrencyConfig(data, docCode) {
+      return data.keys().hasAll([
+          'code', 'name', 'symbol', 'rightText', 'enabled', 'ratePerUsd',
+          'minDeposit', 'maxDeposit', 'minWithdraw', 'maxWithdraw',
+          'defaultDemoBalance', 'depositBonusPercent',
+          'quickDepositPresets', 'quickWithdrawPresets', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'name', 'symbol', 'rightText', 'isCrypto', 'enabled', 'ratePerUsd',
+          'minDeposit', 'maxDeposit', 'minWithdraw', 'maxWithdraw',
+          'defaultDemoBalance', 'depositBonusPercent',
+          'quickDepositPresets', 'quickWithdrawPresets', 'updatedAt'
+        ])
+        && (!('isCrypto' in data) || data.isCrypto is bool)
+        && isValidCurrencyCode(data.code)
+        && data.code == docCode
+        && isValidStr(data.name, 1, 40)
+        && isValidStr(data.symbol, 1, 8)
+        && isValidStr(data.rightText, 1, 8)
+        && data.enabled is bool
+        && data.ratePerUsd is number && data.ratePerUsd > 0 && data.ratePerUsd <= 100000
+        && data.minDeposit is number && data.minDeposit >= 0
+        && data.maxDeposit is number && data.maxDeposit >= data.minDeposit && data.maxDeposit <= 100000000
+        && data.minWithdraw is number && data.minWithdraw >= 0
+        && data.maxWithdraw is number && data.maxWithdraw >= data.minWithdraw && data.maxWithdraw <= 100000000
+        && data.defaultDemoBalance is number && data.defaultDemoBalance >= 0 && data.defaultDemoBalance <= 100000000
+        && data.depositBonusPercent is number && data.depositBonusPercent >= 0 && data.depositBonusPercent <= 300
+        && data.quickDepositPresets is list && data.quickDepositPresets.size() == 4 && data.quickDepositPresets[0] is number
+        && data.quickWithdrawPresets is list && data.quickWithdrawPresets.size() == 4 && data.quickWithdrawPresets[0] is number
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentMethodConfig(data, docId) {
+      return data.keys().hasAll([
+          'id', 'name', 'enabled', 'timing', 'minBdt', 'maxBdt',
+          'category', 'agentLabel', 'agentAccount', 'feePercent', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'enabled', 'timing', 'minBdt', 'maxBdt', 'minByCurrency',
+          'category', 'isCrypto', 'agentLabel', 'agentAccount', 'agentAccounts', 'feePercent', 'qrCodeUrl',
+          'withdrawEnabled', 'withdrawTiming', 'withdrawMinBdt', 'withdrawMaxBdt',
+          'withdrawFeePercent', 'withdrawFieldLabel', 'withdrawInstruction', 'updatedAt'
+        ])
+        && (!('isCrypto' in data) || data.isCrypto is bool)
+        && (!('minByCurrency' in data) || (
+          data.minByCurrency is map
+          && data.minByCurrency.keys().hasOnly(['BDT', 'USD', 'USDT', 'EUR'])
+          && (!('BDT' in data.minByCurrency) || (data.minByCurrency.BDT is number && data.minByCurrency.BDT >= 0 && data.minByCurrency.BDT <= 100000000))
+          && (!('USD' in data.minByCurrency) || (data.minByCurrency.USD is number && data.minByCurrency.USD >= 0 && data.minByCurrency.USD <= 100000000))
+          && (!('USDT' in data.minByCurrency) || (data.minByCurrency.USDT is number && data.minByCurrency.USDT >= 0 && data.minByCurrency.USDT <= 100000000))
+          && (!('EUR' in data.minByCurrency) || (data.minByCurrency.EUR is number && data.minByCurrency.EUR >= 0 && data.minByCurrency.EUR <= 100000000))
+        ))
+        && (!('agentAccounts' in data) || (
+          data.agentAccounts is list
+          && data.agentAccounts.size() >= 1
+          && data.agentAccounts.size() <= 50
+          && isValidStr(data.agentAccounts[0], 1, 120)
+          && data.agentAccounts[0] == data.agentAccount
+        ))
+        && (!('qrCodeUrl' in data) || (
+          data.qrCodeUrl is string
+          && data.qrCodeUrl.size() <= 200000
+          && (data.qrCodeUrl == '' || data.qrCodeUrl.matches('^(https://|data:image/(png|jpeg|jpg|webp|gif);base64,).*'))
+        ))
+        && (!('withdrawEnabled' in data) || data.withdrawEnabled is bool)
+        && (!('withdrawTiming' in data) || isValidStr(data.withdrawTiming, 0, 48))
+        && (!('withdrawMinBdt' in data) || (data.withdrawMinBdt is number && data.withdrawMinBdt >= 0 && data.withdrawMinBdt <= 100000000))
+        && (!('withdrawMaxBdt' in data) || (
+          data.withdrawMaxBdt is number
+          && data.withdrawMaxBdt >= 0
+          && data.withdrawMaxBdt <= 100000000
+          && (data.withdrawMaxBdt == 0 || !('withdrawMinBdt' in data) || data.withdrawMaxBdt >= data.withdrawMinBdt)
+        ))
+        && (!('withdrawFeePercent' in data) || (data.withdrawFeePercent is number && data.withdrawFeePercent >= 0 && data.withdrawFeePercent <= 50))
+        && (!('withdrawFieldLabel' in data) || isValidStr(data.withdrawFieldLabel, 0, 60))
+        && (!('withdrawInstruction' in data) || isValidStr(data.withdrawInstruction, 0, 160))
+        && isValidId(data.id)
+        && data.id == docId
+        && isValidStr(data.name, 1, 48)
+        && data.enabled is bool
+        && isValidStr(data.timing, 1, 48)
+        && data.minBdt is number && data.minBdt >= 0
+        && data.maxBdt is number && data.maxBdt >= data.minBdt && data.maxBdt <= 100000000
+        && data.category is list && data.category.size() >= 1 && data.category.size() <= 3
+        && isValidStr(data.category[0], 1, 40)
+        && isValidStr(data.agentLabel, 1, 60)
+        && isValidStr(data.agentAccount, 1, 120)
+        && data.feePercent is number && data.feePercent >= 0 && data.feePercent <= 50
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPromoCodeConfig(data, docCode) {
+      return data.keys().hasAll(['code', 'subtitle', 'bonusPercent', 'enabled', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'subtitle', 'bonusPercent', 'enabled', 'updatedAt'])
+        && isValidStr(data.code, 1, 24)
+        && data.code.matches('^[A-Z0-9_\\-]+$')
+        && data.code == docCode
+        && isValidStr(data.subtitle, 1, 60)
+        && data.bonusPercent is number && data.bonusPercent >= 0 && data.bonusPercent <= 300
+        && data.enabled is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMarketAssetConfig(data, docId) {
+      return data.keys().hasAll([
+          'id', 'name', 'enabled', 'payout', 'volatilityMultiplier',
+          'trendBias', 'priceOverride', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'enabled', 'payout', 'volatilityMultiplier',
+          'trendBias', 'priceOverride', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == docId
+        && isValidStr(data.name, 1, 40)
+        && data.enabled is bool
+        && data.payout is number && data.payout >= 50 && data.payout <= 99
+        && data.volatilityMultiplier is number && data.volatilityMultiplier >= 0.2 && data.volatilityMultiplier <= 3.0
+        && data.trendBias in ['bullish', 'neutral', 'bearish']
+        && data.priceOverride is number && data.priceOverride >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMarketSeries(data, docSeriesId) {
+      return data.keys().hasAll(['seriesId', 'assetId', 'timeframe', 'candles', 'lastClose', 'updatedAt'])
+        && data.keys().hasOnly(['seriesId', 'assetId', 'timeframe', 'candles', 'lastClose', 'updatedAt'])
+        && isValidId(data.seriesId)
+        && data.seriesId == docSeriesId
+        && isValidId(data.assetId)
+        && data.timeframe in ['5s', '15s', '30s', '1m', '5m', '15m']
+        && data.candles is list
+        && data.candles.size() >= 1 && data.candles.size() <= 240
+        && data.candles[0] is map
+        && data.candles[0].keys().hasAll(['time', 'open', 'high', 'low', 'close'])
+        && data.candles[0].time is number
+        && data.candles[0].open is number
+        && data.candles[0].high is number
+        && data.candles[0].low is number
+        && data.candles[0].close is number
+        && data.lastClose is number && data.lastClose > 0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTradeRecord(data, docTradeId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userLabel', 'assetId', 'assetName', 'direction',
+          'amount', 'payoutPercent', 'entryPrice', 'openedAt', 'expiresAt',
+          'durationLabel', 'riskFree', 'status', 'profit', 'accountType',
+          'currency', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userLabel', 'assetId', 'assetName', 'direction',
+          'amount', 'payoutPercent', 'entryPrice', 'exitPrice', 'openedAt', 'expiresAt',
+          'durationLabel', 'riskFree', 'status', 'profit', 'accountType',
+          'currency', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == docTradeId
+        && isValidId(data.userId)
+        && isValidStr(data.userLabel, 1, 40)
+        && isValidId(data.assetId)
+        && isValidStr(data.assetName, 1, 48)
+        && data.direction in ['up', 'down']
+        && data.amount is number && data.amount > 0 && data.amount <= 10000000
+        && data.payoutPercent is number && data.payoutPercent >= 50 && data.payoutPercent <= 99
+        && data.entryPrice is number && data.entryPrice > 0
+        && (!('exitPrice' in data) || (data.exitPrice is number && data.exitPrice > 0))
+        && data.openedAt is number && data.openedAt > 0
+        && data.expiresAt is number && data.expiresAt >= data.openedAt
+        && isValidStr(data.durationLabel, 1, 16)
+        && data.riskFree is bool
+        && data.status in ['open', 'won', 'lost', 'refunded']
+        && data.profit is number && data.profit >= -10000000 && data.profit <= 10000000
+        && isValidAccountType(data.accountType)
+        && isValidCurrencyCode(data.currency)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransactionRecord(data, docTxId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userLabel', 'type', 'method', 'amount',
+          'currency', 'status', 'timestampLabel', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userLabel', 'type', 'method', 'amount',
+          'currency', 'status', 'timestampLabel', 'note', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == docTxId
+        && isValidId(data.userId)
+        && isValidStr(data.userLabel, 1, 40)
+        && data.type in ['deposit', 'withdraw', 'transfer']
+        && isValidStr(data.method, 1, 40)
+        && data.amount is number && data.amount > 0 && data.amount <= 100000000
+        && isValidCurrencyCode(data.currency)
+        && data.status in ['Pending', 'Completed', 'Processing', 'Rejected']
+        && isValidStr(data.timestampLabel, 1, 32)
+        && isValidStr(data.note, 0, 140)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // 4. Collection Rules
+    // =========================================================================
+
+    // Startup Connectivity Probe (get only, no enumeration or client writes)
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, create, update, delete: if false;
+    }
+
+    // Delegated Admins Registry
+    match /admins/{docUid} {
+      allow get: if isValidId(docUid) && (isOwner(docUid) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(docUid)
+        && isBootstrappedAdmin()
+        && isValidAdminMember(incoming(), docUid)
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(docUid)
+        && isBootstrappedAdmin()
+        && isValidAdminMember(incoming(), docUid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'grantedBy']);
+      allow delete: if isValidId(docUid) && isBootstrappedAdmin();
+    }
+
+    // User Account Profiles (No PII stored here)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(uid)
+        && isVerifiedUser()
+        && isValidUserAccount(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(uid)
+            && incoming().demoBalance <= 10000
+            && incoming().liveBalance == 0
+            && incoming().vaultBalance == 0
+            && incoming().riskFreeShields <= 2
+            && incoming().boostCubesCount <= 1
+            && incoming().kycVerified == false
+            && incoming().status == 'active'
+            && incoming().tradeControlMode == 'normal'
+          )
+        );
+      allow update: if isValidId(uid)
+        && isVerifiedUser()
+        && isValidUserAccount(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(uid)
+            && existing().status == 'active'
+            && incoming().kycVerified == existing().kycVerified
+            && incoming().status == existing().status
+            && incoming().tradeControlMode == existing().tradeControlMode
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'currency', 'activeAccount',
+              'demoBalance', 'liveBalance', 'vaultBalance',
+              'riskFreeShields', 'boostCubesCount', 'chartBgTheme', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(uid) && isBootstrappedAdmin();
+
+      // Split Subcollection for Strict PII Isolation
+      match /private/{docId} {
+        allow get: if isValidId(uid) && isValidId(docId) && docId == 'info' && (isOwner(uid) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(uid)
+          && isValidId(docId)
+          && docId == 'info'
+          && isVerifiedUser()
+          && (isOwner(uid) || isAdmin())
+          && isValidUserPrivateInfo(incoming(), uid)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(uid)
+          && isValidId(docId)
+          && docId == 'info'
+          && isVerifiedUser()
+          && (isOwner(uid) || isAdmin())
+          && isValidUserPrivateInfo(incoming(), uid)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'phone', 'fullName', 'country', 'updatedAt'
+          ]);
+        allow delete: if isValidId(uid) && isValidId(docId) && docId == 'info' && (isOwner(uid) || isAdmin());
+      }
+    }
+
+    // Global Platform Config
+    match /platform_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'global';
+      allow list: if isBootstrappedAdmin();
+      allow create, update: if isValidId(configId)
+        && configId == 'global'
+        && isAdmin()
+        && isValidPlatformConfig(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(configId) && isBootstrappedAdmin();
+    }
+
+    // Enabled Currencies Config
+    match /currencies/{currencyCode} {
+      allow get: if isValidId(currencyCode);
+      allow list: if true;
+      allow create, update: if isValidId(currencyCode)
+        && isAdmin()
+        && isValidCurrencyConfig(incoming(), currencyCode)
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(currencyCode) && isAdmin();
+    }
+
+    // Payment Methods Config
+    match /payment_methods/{methodId} {
+      allow get: if isValidId(methodId);
+      allow list: if true;
+      allow create, update: if isValidId(methodId)
+        && isAdmin()
+        && isValidPaymentMethodConfig(incoming(), methodId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(methodId) && isAdmin();
+    }
+
+    // Promo Codes Config
+    match /promo_codes/{promoCode} {
+      allow get: if isValidId(promoCode);
+      allow list: if true;
+      allow create, update: if isValidId(promoCode)
+        && isAdmin()
+        && isValidPromoCodeConfig(incoming(), promoCode)
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(promoCode) && isAdmin();
+    }
+
+    // Market Asset Overrides
+    match /market_assets/{assetId} {
+      allow get: if isValidId(assetId);
+      allow list: if true;
+      allow create, update: if isValidId(assetId)
+        && isAdmin()
+        && isValidMarketAssetConfig(incoming(), assetId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(assetId) && isAdmin();
+    }
+
+    // Shared Candlestick Price Series
+    match /market_series/{seriesId} {
+      allow get: if isValidId(seriesId);
+      allow list: if isBootstrappedAdmin();
+      allow create, update: if isValidId(seriesId)
+        && isAdmin()
+        && isValidMarketSeries(incoming(), seriesId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(seriesId) && isAdmin();
+    }
+
+    // User Trades
+    match /trades/{tradeId} {
+      allow get: if isValidId(tradeId)
+        && isVerifiedUser()
+        && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (resource.data.userId == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isValidId(tradeId)
+        && isVerifiedUser()
+        && isValidTradeRecord(incoming(), tradeId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().status == 'open'
+        && !('exitPrice' in incoming())
+        && incoming().profit == 0
+        && (incoming().userId == request.auth.uid || isAdmin())
+        && exists(/databases/$(database)/documents/users/$(incoming().userId));
+      allow update: if isValidId(tradeId)
+        && isVerifiedUser()
+        && isValidTradeRecord(incoming(), tradeId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().userId == request.auth.uid
+            && existing().status == 'open'
+            && incoming().status in ['won', 'lost', 'refunded']
+            && ('exitPrice' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'exitPrice', 'profit', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(tradeId)
+        && isVerifiedUser()
+        && (
+          isAdmin()
+          || (existing().userId == request.auth.uid && existing().status != 'open')
+        );
+    }
+
+    // User Transactions (Deposits, Withdrawals, Vault Transfers)
+    match /transactions/{txId} {
+      allow get: if isValidId(txId)
+        && isVerifiedUser()
+        && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (resource.data.userId == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isValidId(txId)
+        && isVerifiedUser()
+        && isValidTransactionRecord(incoming(), txId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().userId == request.auth.uid || isAdmin())
+        && (
+          isAdmin()
+          || (
+            (incoming().type == 'deposit' && incoming().status == 'Pending')
+            || (incoming().type == 'withdraw' && incoming().status == 'Processing')
+            || (incoming().type == 'transfer' && incoming().status == 'Completed')
+          )
+        )
+        && exists(/databases/$(database)/documents/users/$(incoming().userId));
+      allow update: if isValidId(txId)
+        && isAdmin()
+        && isValidTransactionRecord(incoming(), txId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().status in ['Pending', 'Processing'])
+        && incoming().status in ['Completed', 'Rejected']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'updatedAt']);
+      allow delete: if isValidId(txId) && isAdmin();
+    }
+  }
+}

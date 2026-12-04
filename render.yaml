@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: apextrade-terminal
+    runtime: node
+    plan: free
+    autoDeploy: true
+    buildCommand: npm install --no-audit --no-fund && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22.20.0
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: APP_URL
+        sync: false

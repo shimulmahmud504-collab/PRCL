@@ -1,0 +1,63 @@
+# Deployment Guide (VPS, Docker VPS & Render)
+
+## Requirements
+- **Node.js**: `>= 22.18.0` (pinned via `.node-version` and `.nvmrc` to `22.20.0`)
+- **Health Check Endpoint**: `GET /api/health`
+
+## 0. Push to Any GitHub Repository (One-Shot)
+```bash
+# 1. Stage all latest changes & commit (if you edited anything)
+git add -A
+git commit -m "Update ApexTrade platform" || true
+
+# 2. Point to any GitHub repository URL and push everything at once
+git remote remove origin 2>/dev/null || true
+git remote add origin https://github.com/<USERNAME>/<REPO_NAME>.git
+git branch -M main
+git push -u origin main
+```
+*Note: Secret files (`.env`), `node_modules/`, `dist/`, and internal temporary folders are automatically excluded by `.gitignore`.*
+
+## 1. Deploy on Render
+1. Push your repository to GitHub / GitLab.
+2. In Render, click **New + -> Blueprint** (auto-reads `render.yaml`) or create a **Web Service**:
+   - **Runtime**: `Node`
+   - **Build Command**: `npm install --no-audit --no-fund && npm run build`
+   - **Start Command**: `npm start`
+   - **Health Check Path**: `/api/health`
+3. Optional Environment Variables in Render Dashboard:
+   - `NODE_ENV=production`
+   - `APP_URL=https://your-app.onrender.com`
+   - `GEMINI_API_KEY=...` (only if using `/api/chat`)
+
+## 2. Deploy on Docker VPS
+```bash
+# Build & start in background
+docker compose up -d --build
+
+# View logs
+docker compose logs -f
+
+# Update after pulling new code
+git pull && docker compose up -d --build
+```
+Set `PORT=80` (or keep `3000` behind Nginx/Caddy/Cloudflare SSL) via `.env` or shell environment.
+
+## 3. Deploy Directly on Linux VPS (Ubuntu / Debian + PM2)
+```bash
+# Install dependencies & build production bundle
+npm install --no-audit --no-fund
+npm run build
+
+# Start with PM2
+pm2 start ecosystem.config.cjs
+pm2 save
+
+# Update later
+git pull && npm install --no-audit --no-fund && npm run build && pm2 restart apextrade-web
+```
+
+## 4. Firebase Domain Checklist (Important!)
+When deploying to a new domain (`yourdomain.com`, VPS IP, or `*.onrender.com`), add that domain in:
+**Firebase Console -> Authentication -> Settings -> Authorized domains**
+so Google Sign-In works smoothly on the live domain.

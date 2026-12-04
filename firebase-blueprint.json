@@ -1,0 +1,789 @@
+{
+  "entities": {
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Trusted admin role assignment granted only by the verified owner admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "label", "grantedBy", "createdAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Trader account state without PII (PII is isolated under /users/{uid}/private/info).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["BDT", "USD", "USDT", "EUR"]
+        },
+        "activeAccount": {
+          "type": "string",
+          "enum": ["demo", "live"]
+        },
+        "demoBalance": {
+          "type": "number"
+        },
+        "liveBalance": {
+          "type": "number"
+        },
+        "vaultBalance": {
+          "type": "number"
+        },
+        "riskFreeShields": {
+          "type": "number"
+        },
+        "boostCubesCount": {
+          "type": "number"
+        },
+        "kycVerified": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"]
+        },
+        "tradeControlMode": {
+          "type": "string",
+          "enum": ["normal", "force_win", "force_loss"]
+        },
+        "chartBgTheme": {
+          "type": "string",
+          "enum": [
+            "slate_dark",
+            "matte_black",
+            "blue_violet_mist",
+            "hex_grid",
+            "teal_purple_aurora",
+            "midnight_navy",
+            "top_spotlight",
+            "indigo_magenta",
+            "dark_cubes",
+            "bevel_charcoal",
+            "night_dune_road",
+            "mountain_mist_road",
+            "canyon_highway",
+            "black_pebbles",
+            "slate_plates"
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "currency",
+        "activeAccount",
+        "demoBalance",
+        "liveBalance",
+        "vaultBalance",
+        "riskFreeShields",
+        "boostCubesCount",
+        "kycVerified",
+        "status",
+        "tradeControlMode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Strictly isolated PII document stored under /users/{uid}/private/info.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "country": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "phone", "fullName", "country", "updatedAt"]
+    },
+    "PlatformConfig": {
+      "title": "PlatformConfig",
+      "description": "Global terminal settings, risk limits, payout multipliers, and announcement controls.",
+      "type": "object",
+      "properties": {
+        "maintenanceMode": {
+          "type": "boolean"
+        },
+        "tradingEnabled": {
+          "type": "boolean"
+        },
+        "depositsEnabled": {
+          "type": "boolean"
+        },
+        "withdrawalsEnabled": {
+          "type": "boolean"
+        },
+        "globalPayoutBoost": {
+          "type": "number"
+        },
+        "globalVolatilityMultiplier": {
+          "type": "number"
+        },
+        "announcementText": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "brandName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "minTradeAmount": {
+          "type": "number"
+        },
+        "maxTradeAmount": {
+          "type": "number"
+        },
+        "smartStatusUsdTarget": {
+          "type": "number"
+        },
+        "allowFreeShieldClaim": {
+          "type": "boolean"
+        },
+        "supportNote": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "maintenanceMode",
+        "tradingEnabled",
+        "depositsEnabled",
+        "withdrawalsEnabled",
+        "globalPayoutBoost",
+        "globalVolatilityMultiplier",
+        "announcementText",
+        "brandName",
+        "minTradeAmount",
+        "maxTradeAmount",
+        "smartStatusUsdTarget",
+        "allowFreeShieldClaim",
+        "supportNote",
+        "updatedAt"
+      ]
+    },
+    "CurrencyConfig": {
+      "title": "CurrencyConfig",
+      "description": "Per-currency limits, exchange rate, demo defaults, and quick wallet presets.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": ["BDT", "USD", "USDT", "EUR"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8
+        },
+        "rightText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8
+        },
+        "isCrypto": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "ratePerUsd": {
+          "type": "number"
+        },
+        "minDeposit": {
+          "type": "number"
+        },
+        "maxDeposit": {
+          "type": "number"
+        },
+        "minWithdraw": {
+          "type": "number"
+        },
+        "maxWithdraw": {
+          "type": "number"
+        },
+        "defaultDemoBalance": {
+          "type": "number"
+        },
+        "depositBonusPercent": {
+          "type": "number"
+        },
+        "quickDepositPresets": {
+          "type": "array"
+        },
+        "quickWithdrawPresets": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "symbol",
+        "rightText",
+        "enabled",
+        "ratePerUsd",
+        "minDeposit",
+        "maxDeposit",
+        "minWithdraw",
+        "maxWithdraw",
+        "defaultDemoBalance",
+        "depositBonusPercent",
+        "quickDepositPresets",
+        "quickWithdrawPresets",
+        "updatedAt"
+      ]
+    },
+    "PaymentMethodConfig": {
+      "title": "PaymentMethodConfig",
+      "description": "Configured deposit and withdrawal payment gateway metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "timing": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "minBdt": {
+          "type": "number"
+        },
+        "maxBdt": {
+          "type": "number"
+        },
+        "minByCurrency": {
+          "type": "object",
+          "properties": {
+            "BDT": { "type": "number" },
+            "USD": { "type": "number" },
+            "USDT": { "type": "number" },
+            "EUR": { "type": "number" }
+          }
+        },
+        "category": {
+          "type": "array"
+        },
+        "isCrypto": {
+          "type": "boolean"
+        },
+        "agentLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "agentAccount": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "agentAccounts": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "feePercent": {
+          "type": "number"
+        },
+        "qrCodeUrl": {
+          "type": "string",
+          "maxLength": 200000
+        },
+        "withdrawEnabled": {
+          "type": "boolean"
+        },
+        "withdrawTiming": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "withdrawMinBdt": {
+          "type": "number"
+        },
+        "withdrawMaxBdt": {
+          "type": "number"
+        },
+        "withdrawFeePercent": {
+          "type": "number"
+        },
+        "withdrawFieldLabel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "withdrawInstruction": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "enabled",
+        "timing",
+        "minBdt",
+        "maxBdt",
+        "category",
+        "agentLabel",
+        "agentAccount",
+        "feePercent",
+        "updatedAt"
+      ]
+    },
+    "PromoCodeConfig": {
+      "title": "PromoCodeConfig",
+      "description": "Promotional deposit bonus code configured by admins.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "subtitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "bonusPercent": {
+          "type": "number"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "subtitle", "bonusPercent", "enabled", "updatedAt"]
+    },
+    "MarketAssetConfig": {
+      "title": "MarketAssetConfig",
+      "description": "Admin overrides for tradable market assets (payout, volatility, trend bias).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "payout": {
+          "type": "number"
+        },
+        "volatilityMultiplier": {
+          "type": "number"
+        },
+        "trendBias": {
+          "type": "string",
+          "enum": ["bullish", "neutral", "bearish"]
+        },
+        "priceOverride": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "enabled",
+        "payout",
+        "volatilityMultiplier",
+        "trendBias",
+        "priceOverride",
+        "updatedAt"
+      ]
+    },
+    "MarketSeries": {
+      "title": "MarketSeries",
+      "description": "Persisted OHLC candlestick series for an asset and timeframe.",
+      "type": "object",
+      "properties": {
+        "seriesId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timeframe": {
+          "type": "string",
+          "enum": ["5s", "15s", "30s", "1m", "5m", "15m"]
+        },
+        "candles": {
+          "type": "array"
+        },
+        "lastClose": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["seriesId", "assetId", "timeframe", "candles", "lastClose", "updatedAt"]
+    },
+    "TradeRecord": {
+      "title": "TradeRecord",
+      "description": "Binary / fixed-time trade lifecycle document owned by the trader.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "assetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["up", "down"]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "payoutPercent": {
+          "type": "number"
+        },
+        "entryPrice": {
+          "type": "number"
+        },
+        "exitPrice": {
+          "type": "number"
+        },
+        "openedAt": {
+          "type": "number"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "durationLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "riskFree": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "won", "lost", "refunded"]
+        },
+        "profit": {
+          "type": "number"
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["demo", "live"]
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["BDT", "USD", "USDT", "EUR"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "userLabel",
+        "assetId",
+        "assetName",
+        "direction",
+        "amount",
+        "payoutPercent",
+        "entryPrice",
+        "openedAt",
+        "expiresAt",
+        "durationLabel",
+        "riskFree",
+        "status",
+        "profit",
+        "accountType",
+        "currency",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentTransactionRecord": {
+      "title": "PaymentTransactionRecord",
+      "description": "Wallet deposit, withdrawal, or vault transfer transaction belonging to a user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "type": {
+          "type": "string",
+          "enum": ["deposit", "withdraw", "transfer"]
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["BDT", "USD", "USDT", "EUR"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Completed", "Processing", "Rejected"]
+        },
+        "timestampLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "userLabel",
+        "type",
+        "method",
+        "amount",
+        "currency",
+        "status",
+        "timestampLabel",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{docUid}": {
+      "schema": {
+        "$ref": "#/entities/AdminMember"
+      },
+      "description": "Delegated admin assignments managed strictly by the bootstrapped owner admin."
+    },
+    "/users/{uid}": {
+      "schema": {
+        "$ref": "#/entities/UserAccount"
+      },
+      "description": "Non-PII trader account balances, active account selection, shields, and admin trade control status."
+    },
+    "/users/{uid}/private/{docId}": {
+      "schema": {
+        "$ref": "#/entities/UserPrivateInfo"
+      },
+      "description": "PII-isolated private contact info subcollection (docId == 'info')."
+    },
+    "/platform_config/{configId}": {
+      "schema": {
+        "$ref": "#/entities/PlatformConfig"
+      },
+      "description": "Global platform configuration document (configId == 'global')."
+    },
+    "/currencies/{currencyCode}": {
+      "schema": {
+        "$ref": "#/entities/CurrencyConfig"
+      },
+      "description": "Enabled currency settings, limits, rates, and wallet presets."
+    },
+    "/payment_methods/{methodId}": {
+      "schema": {
+        "$ref": "#/entities/PaymentMethodConfig"
+      },
+      "description": "Admin-managed deposit/withdrawal payment gateways."
+    },
+    "/promo_codes/{promoCode}": {
+      "schema": {
+        "$ref": "#/entities/PromoCodeConfig"
+      },
+      "description": "Promotional deposit bonus codes."
+    },
+    "/market_assets/{assetId}": {
+      "schema": {
+        "$ref": "#/entities/MarketAssetConfig"
+      },
+      "description": "Admin market asset payout, volatility, and trend overrides."
+    },
+    "/market_series/{seriesId}": {
+      "schema": {
+        "$ref": "#/entities/MarketSeries"
+      },
+      "description": "Shared OHLC candle history per asset and timeframe."
+    },
+    "/trades/{tradeId}": {
+      "schema": {
+        "$ref": "#/entities/TradeRecord"
+      },
+      "description": "User trade orders and settlement outcomes."
+    },
+    "/transactions/{txId}": {
+      "schema": {
+        "$ref": "#/entities/PaymentTransactionRecord"
+      },
+      "description": "User deposits, withdrawals, and internal vault transfers."
+    }
+  }
+}

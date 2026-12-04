@@ -1,0 +1,39 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+coverage/
+server.js
+
+# Environment secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+
+# Logs & caches
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+*.tsbuildinfo
+.eslintcache
+
+# Internal AI Studio & conversation assets
+.aistudio/
+public/assets/aistudio/
+DRAFT_firestore.rules
+
+# Firebase / Hosting / Editor / OS artifacts
+.firebase/
+.vercel/
+.netlify/
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
