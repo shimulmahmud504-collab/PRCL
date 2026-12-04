@@ -6,14 +6,16 @@
 
 ## 0. Push to Any GitHub Repository (One-Shot)
 ```bash
-# 1. Stage all latest changes & commit (if you edited anything)
-git add -A
-git commit -m "Update ApexTrade platform" || true
+# If .git is not initialized yet, initialize on main
+git init -b main 2>/dev/null || git branch -M main
 
-# 2. Point to any GitHub repository URL and push everything at once
+# Stage all tracked files (.gitignore excludes node_modules, dist, .env*, temp files)
+git add -A
+git commit -m "Deploy ApexTrade platform" || true
+
+# Point to your GitHub repository and push cleanly
 git remote remove origin 2>/dev/null || true
 git remote add origin https://github.com/<USERNAME>/<REPO_NAME>.git
-git branch -M main
 git push -u origin main
 ```
 *Note: Secret files (`.env`), `node_modules/`, `dist/`, and internal temporary folders are automatically excluded by `.gitignore`.*
