@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AccountCurrency } from '../types/trading';
 import { PaymentMethodBadge } from './PaymentLogos';
+import { QuttexBrandLogo } from './QuttexBrandLogo';
 
 interface PaymentGatewayLoaderProps {
   flowMode: 'deposit' | 'withdraw';
@@ -23,7 +24,7 @@ export const PaymentGatewayLoader: React.FC<PaymentGatewayLoaderProps> = ({
   amount,
   convertedBdtAmount,
   currency,
-  brandName = 'Altrix',
+  brandName = 'Quttex',
   onComplete,
   onCancel,
 }) => {
@@ -66,7 +67,7 @@ export const PaymentGatewayLoader: React.FC<PaymentGatewayLoaderProps> = ({
   const stageIndex: 0 | 1 | 2 | 3 =
     progress < 26 ? 0 : progress < 52 ? 1 : progress < 78 ? 2 : 3;
 
-  const cleanBrand = (brandName || 'Altrix').replace(/[^A-Za-z0-9]/g, '').toUpperCase() || 'ALTRIX';
+  const cleanBrand = (brandName || 'Quttex').replace(/[^A-Za-z0-9]/g, '').toUpperCase() || 'QUTTEX';
 
   const stageMeta = [
     {
@@ -110,9 +111,10 @@ export const PaymentGatewayLoader: React.FC<PaymentGatewayLoaderProps> = ({
       aria-live="polite"
       className="absolute inset-0 z-30 bg-[#0C0E13] flex flex-col justify-between px-6 py-6 select-none animate-fade-scale"
     >
-      {/* Subtle Header Context */}
+      {/* Subtle Header Context with Official Brand Emblem */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
+          <QuttexBrandLogo sizeClass="w-7 h-7" alt={`${cleanBrand} Logo`} priority />
           {methodId && <PaymentMethodBadge id={methodId} size="sm" />}
           <div className="text-[11px] font-semibold tracking-wider text-[#9CA3AF] uppercase font-mono-num truncate">
             {flowMode === 'deposit' ? 'Deposit' : 'Withdrawal'} ·{' '}
@@ -282,6 +284,11 @@ export const PaymentGatewayLoader: React.FC<PaymentGatewayLoaderProps> = ({
               </svg>
             </div>
           )}
+
+          {/* Anchored Official Quttex Emblem Corner Seal */}
+          <div className="absolute -bottom-1.5 -right-1.5 rounded-full bg-[#0C0E13] p-0.5 shadow-lg">
+            <QuttexBrandLogo sizeClass="w-8 h-8" alt={`${cleanBrand} Secure`} />
+          </div>
         </div>
 
         {/* Stage Title & Subtitle */}

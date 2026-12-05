@@ -1,7 +1,7 @@
 module.exports = {
   apps: [
     {
-      name: 'apextrade-web',
+      name: 'quttex-web',
       script: 'server.ts',
       interpreter: 'node',
       instances: 1,

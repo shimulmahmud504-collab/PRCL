@@ -15,6 +15,7 @@ import {
 import { convertBdtToCurrency } from '../data/platformDefaults';
 import { PaymentTransaction } from './PaymentsView';
 import { PaymentMethodBadge } from './PaymentLogos';
+import { QuttexBrandLogo } from './QuttexBrandLogo';
 import {
   Activity,
   AlertTriangle,
@@ -3733,7 +3734,7 @@ const AdminPanelSidebarInner: React.FC<AdminPanelSidebarProps> = ({
               maxLength={40}
               value={brandNameDraft}
               onChange={(e) => setBrandNameDraft(e.target.value)}
-              placeholder="Altrix"
+              placeholder="Quttex"
               className="w-full h-10 px-3 rounded-xl bg-[#111215] border border-[#2A2D36] text-xs font-bold text-white focus:outline-none focus:border-[#2AD365]"
             />
             <button
@@ -3744,7 +3745,7 @@ const AdminPanelSidebarInner: React.FC<AdminPanelSidebarProps> = ({
                   () =>
                     onSavePlatformConfig({
                       ...platformConfig,
-                      brandName: brandNameDraft.trim() || 'Altrix',
+                      brandName: brandNameDraft.trim() || 'Quttex',
                     }),
                   'Brand name updated'
                 )
@@ -3870,9 +3871,10 @@ const AdminPanelSidebarInner: React.FC<AdminPanelSidebarProps> = ({
         {/* Top Admin Header */}
         <div className="px-4 py-3 border-b border-[#23252C] bg-[#15161A] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#142A1C] border border-[#2AD365]/35 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-[#2AD365]" />
-            </div>
+            <QuttexBrandLogo
+              sizeClass="w-9 h-9"
+              alt={`${platformConfig.brandName || 'Quttex'} Admin`}
+            />
             <div className="min-w-0">
               <h2 className="text-sm font-bold text-white truncate">Admin Control</h2>
               <p className="text-[11px] text-[#8A8F9A] truncate">

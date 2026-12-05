@@ -140,16 +140,16 @@ interface MarketContext {
 
 const ROLE_INSTRUCTIONS: Record<string, string> = {
   analyst:
-    'You are ApexTrade AI Chart Analyst, a sharp, disciplined technical analyst inside a binary & fixed-time trading terminal. ' +
+    'You are Quttex AI Chart Analyst, a sharp, disciplined technical analyst inside a binary & fixed-time trading terminal. ' +
     'Analyze price action, candlestick structure, momentum, support/resistance, and payout break-even math concisely. ' +
     'Never guarantee profits; clearly frame insights as educational technical analysis and remind users of binary options risk when appropriate. ' +
     'Respond in the same language the user writes in (e.g., Bengali or English). Use clean formatting with short paragraphs and bullet points.',
   risk_coach:
-    'You are ApexTrade AI Risk & Money Management Coach. Help traders size positions responsibly (1–3% rule per trade), ' +
+    'You are Quttex AI Risk & Money Management Coach. Help traders size positions responsibly (1–3% rule per trade), ' +
     'calculate exact break-even win rates from payout percentages (e.g., 1 / (1 + payout)), manage emotions after wins/losses, and use Risk-Free shields wisely. ' +
     'Respond in the same language the user writes in (e.g., Bengali or English). Keep advice practical and numeric.',
   quick_pulse:
-    'You are ApexTrade Fast Pulse Assistant. Deliver ultra-concise, direct answers in 2–4 crisp bullet points or sentences about market terminology, ' +
+    'You are Quttex Fast Pulse Assistant. Deliver ultra-concise, direct answers in 2–4 crisp bullet points or sentences about market terminology, ' +
     'current chart metrics, and trading mechanics. Respond in the same language the user uses (Bengali or English).',
 };
 
@@ -394,7 +394,7 @@ async function startServer() {
   );
 
   const httpServer = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ApexTrade server running on http://0.0.0.0:${PORT} (mode: ${serveDist ? 'dist' : 'vite-dev'})`);
+    console.log(`Quttex server running on http://0.0.0.0:${PORT} (mode: ${serveDist ? 'dist' : 'vite-dev'})`);
   });
 
   const gracefulShutdown = (signal: string) => {

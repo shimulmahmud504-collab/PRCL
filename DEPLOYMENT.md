@@ -11,7 +11,7 @@ git init -b main 2>/dev/null || git branch -M main
 
 # Stage all tracked files (.gitignore excludes node_modules, dist, .env*, temp files)
 git add -A
-git commit -m "Deploy ApexTrade platform" || true
+git commit -m "Deploy Quttex platform" || true
 
 # Point to your GitHub repository and push cleanly
 git remote remove origin 2>/dev/null || true
@@ -56,7 +56,7 @@ pm2 start ecosystem.config.cjs
 pm2 save
 
 # Update later
-git pull && npm install --no-audit --no-fund && npm run build && pm2 restart apextrade-web
+git pull && npm install --no-audit --no-fund && npm run build && pm2 restart quttex-web
 ```
 
 ## 4. Firebase Domain Checklist (Important!)

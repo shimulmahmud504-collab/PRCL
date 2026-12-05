@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: apextrade-web
+    container_name: quttex-web
     restart: unless-stopped
     init: true
     ports:

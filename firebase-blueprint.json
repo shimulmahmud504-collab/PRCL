@@ -70,6 +70,50 @@
         "kycVerified": {
           "type": "boolean"
         },
+        "contactsVerified": {
+          "type": "boolean"
+        },
+        "twoFactorEnabled": {
+          "type": "boolean"
+        },
+        "avatarId": {
+          "type": "string",
+          "enum": [
+            "neon_hoodie",
+            "gold_bull",
+            "cyber_wolf",
+            "emerald_ninja",
+            "crimson_bear",
+            "obsidian_bot",
+            "royal_falcon",
+            "titanium_astro"
+          ]
+        },
+        "traderId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^[0-9]{6,16}$"
+        },
+        "language": {
+          "type": "string",
+          "enum": ["English", "বাংলা", "हिन्दी", "Español"]
+        },
+        "soundEnabled": {
+          "type": "boolean"
+        },
+        "showGrid": {
+          "type": "boolean"
+        },
+        "oneClickTrade": {
+          "type": "boolean"
+        },
+        "tradeNotifications": {
+          "type": "boolean"
+        },
+        "newsNotifications": {
+          "type": "boolean"
+        },
         "status": {
           "type": "string",
           "enum": ["active", "suspended"]
@@ -126,7 +170,7 @@
     },
     "UserPrivateInfo": {
       "title": "UserPrivateInfo",
-      "description": "Strictly isolated PII document stored under /users/{uid}/private/info.",
+      "description": "Strictly isolated PII and verification evidence stored under /users/{uid}/private/info.",
       "type": "object",
       "properties": {
         "uid": {
@@ -150,6 +194,34 @@
         "country": {
           "type": "string",
           "maxLength": 60
+        },
+        "kycDocumentType": {
+          "type": "string",
+          "enum": ["", "nid", "passport", "driving_license"]
+        },
+        "kycDocumentMasked": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "kycDob": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "kycVerifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "contactsVerifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "twoFactorSecret": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "twoFactorEnabledAt": {
+          "type": "string",
+          "format": "date-time"
         },
         "updatedAt": {
           "type": "string",

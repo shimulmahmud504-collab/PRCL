@@ -20,8 +20,10 @@ import {
 import {
   auth,
   db,
+  formatFirebaseAuthError,
   getUserNormalizedEmail,
   handleFirestoreError,
+  isCloudSignedInUser,
   isCloudVerifiedUser,
   isOwnerEmailCandidate,
   isVerifiedOwnerEmail,
@@ -29,19 +31,23 @@ import {
   OperationType,
   reloadCurrentUser,
   resendVerificationEmail,
+  resetPasswordWithEmail,
   signInWithGooglePopup,
   signOutFirebase,
   testConnection,
+  updateFirebaseUserPassword,
 } from './firebase';
 import {
   AccountCurrency,
   AccountType,
   ActiveTrade,
+  AppLanguage,
   Candle,
   ChartBgThemeId,
   CurrencyConfig,
   FirestoreUserAccount,
   IndicatorType,
+  KycDocumentType,
   MarketAssetOverride,
   NavTab,
   PaymentMethodConfig,
@@ -49,13 +55,16 @@ import {
   PromoCodeConfig,
   TimeframeOption,
   TradeControlMode,
+  TraderAvatarId,
   TradingAsset,
   TradingMode,
 } from './types/trading';
 import {
   extractMissingDefaultFields,
+  isValidAppLanguage,
   isValidChartBgThemeId,
   isValidCurrency,
+  isValidTraderAvatarId,
   parseCurrencyConfigSnapshot,
   parsePaymentMethodSnapshot,
   parsePlatformConfigSnapshot,
@@ -71,6 +80,7 @@ import {
   sanitizePlatformConfig,
   sanitizePromoCodeConfig,
 } from './utils/firestoreSanitizers';
+import { deriveTraderId } from './utils/verification';
 import {
   DURATION_OPTIONS,
   HISTORY_CANDLE_COUNT,
@@ -96,7 +106,13 @@ import {
   StorePanel,
   TradesPanel,
 } from './components/ModalsAndDrawers';
-import { AppSettingsState, ProfileView } from './components/ProfileView';
+import {
+  AppSettingsState,
+  ContactsVerificationSubmitPayload,
+  KycVerificationSubmitPayload,
+  ProfileView,
+  TwoFactorTogglePayload,
+} from './components/ProfileView';
 import { HelpView } from './components/HelpView';
 import { MarketPurchaseItem, MarketView } from './components/MarketView';
 import { PaymentTransaction, PaymentsView } from './components/PaymentsView';
@@ -109,6 +125,7 @@ import {
   RegistrationPayload,
 } from './components/LandingAndAuthView';
 import { AppBootSplash } from './components/AppBootSplash';
+import { QuttexBrandLogo } from './components/QuttexBrandLogo';
 import {
   ArrowDown,
   ArrowUp,
@@ -141,29 +158,81 @@ interface ToastItem {
   tone: 'win' | 'loss' | 'shield' | 'info';
 }
 
+interface EntryPricePopup {
+  id: string;
+  priceText: string;
+}
+
+interface PnlResultPopup {
+  id: string;
+  amountText: string;
+  tone: 'win' | 'loss' | 'shield';
+}
+
+function formatToastMoney(
+  val: number,
+  ccy: AccountCurrency,
+  configs: Record<AccountCurrency, CurrencyConfig>,
+  forceSign = false
+): string {
+  const absFormatted = Math.abs(val).toFixed(2);
+  const sign = val > 0 ? '+' : val < 0 ? '-' : forceSign ? '+' : '';
+  if (ccy === 'USDT') return `${sign}${absFormatted} USDT`;
+  const sym = getCurrencySymbol(ccy, configs);
+  return `${sign}${sym}${absFormatted}`;
+}
+
 const MAX_SAVED_LIVE_TRADES = 10;
+const MAX_SAVED_DEMO_TRADES = 10;
 
 function normalizeVisibleTrades(list: ActiveTrade[]): {
   kept: ActiveTrade[];
-  prunedLiveIds: string[];
+  prunedIds: string[];
 } {
   const sorted = [...list].sort((a, b) => b.openedAt - a.openedAt);
   const openTrades: ActiveTrade[] = [];
   const settledLive: ActiveTrade[] = [];
+  const settledDemo: ActiveTrade[] = [];
 
   for (const t of sorted) {
     if (t.status === 'open') {
       openTrades.push(t);
     } else if (t.accountType === 'live') {
       settledLive.push(t);
+    } else {
+      settledDemo.push(t);
     }
   }
 
   const keptSettledLive = settledLive.slice(0, MAX_SAVED_LIVE_TRADES);
-  const prunedLiveIds = settledLive.slice(MAX_SAVED_LIVE_TRADES).map((t) => t.id);
+  const keptSettledDemo = settledDemo.slice(0, MAX_SAVED_DEMO_TRADES);
+  const prunedIds = [
+    ...settledLive.slice(MAX_SAVED_LIVE_TRADES).map((t) => t.id),
+    ...settledDemo.slice(MAX_SAVED_DEMO_TRADES).map((t) => t.id),
+  ];
 
-  const kept = [...openTrades, ...keptSettledLive].sort((a, b) => b.openedAt - a.openedAt);
-  return { kept, prunedLiveIds };
+  const kept = [...openTrades, ...keptSettledLive, ...keptSettledDemo].sort(
+    (a, b) => b.openedAt - a.openedAt
+  );
+  return { kept, prunedIds };
+}
+
+function extractTimestampIso(val: unknown): string | undefined {
+  if (typeof val === 'string' && val) return val;
+  if (val && typeof val === 'object') {
+    const ts = val as { toDate?: () => Date; seconds?: number };
+    if (typeof ts.toDate === 'function') {
+      try {
+        return ts.toDate().toISOString();
+      } catch {
+        return undefined;
+      }
+    }
+    if (typeof ts.seconds === 'number' && Number.isFinite(ts.seconds)) {
+      return new Date(ts.seconds * 1000).toISOString();
+    }
+  }
+  return undefined;
 }
 
 function sanitizeFirestoreCandles(candles: Candle[]) {
@@ -267,9 +336,12 @@ export default function App() {
 
   const activeBalance = accountType === 'demo' ? demoBalance : liveBalance;
   const activeCurrency: AccountCurrency = currency;
+  const currencyMinTradeAmount = activeCurrency === 'BDT' ? 40 : 1;
+  const currencyTradeStep = activeCurrency === 'BDT' ? 20 : 1;
 
-  // Order Parameters (matching screenshot defaults: Amount 120, Duration 5s)
-  const [amount, setAmount] = useState<number>(120);
+  // Order Parameters (defaults to currency minimum: ৳40 BDT or 1 USDT/USD/EUR)
+  const [amount, setAmount] = useState<number>(40);
+  const amountTouchedRef = useRef<boolean>(false);
   const [durationIdx, setDurationIdx] = useState<number>(0); // 5s
   const [riskFreeEnabled, setRiskFreeEnabled] = useState<boolean>(false);
   const [riskFreeShields, setRiskFreeShields] = useState<number>(2);
@@ -289,6 +361,8 @@ export default function App() {
   // Active & Settled Trades
   const [trades, setTrades] = useState<ActiveTrade[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [entryPopup, setEntryPopup] = useState<EntryPricePopup | null>(null);
+  const [pnlPopup, setPnlPopup] = useState<PnlResultPopup | null>(null);
 
   // Navigation & Drawers
   const [activeNav, setActiveNav] = useState<NavTab>('terminal');
@@ -324,6 +398,8 @@ export default function App() {
   const [adminTransactions, setAdminTransactions] = useState<AdminTransactionItem[]>([]);
 
   const activeSymbol = getCurrencySymbol(currency, currencyConfigs);
+  const minTradeLabel =
+    activeCurrency === 'USDT' ? '1 USDT' : `${activeSymbol}${currencyMinTradeAmount}`;
 
   const [liveDepositedTotal, setLiveDepositedTotal] = useState<number>(0);
   const [vaultBalance, setVaultBalance] = useState<number>(0);
@@ -340,14 +416,15 @@ export default function App() {
       active: true,
     },
   ]);
+  const [savedTraderId, setSavedTraderId] = useState<string>('');
   const [appSettings, setAppSettings] = useState<AppSettingsState>({
     soundEnabled: true,
     oneClickTrade: true,
     showGrid: true,
-    displayName: 'Altrix',
-    fullName: 'Altrix Trader',
-    country: 'Bangladesh',
-    email: 'altrix.trader@example.com',
+    displayName: 'Quttex',
+    fullName: 'Quttex Trader',
+    country: 'United States',
+    email: 'trader@quttex.com',
     phone: '+880 1700-000000',
     contactsVerified: false,
     kycVerified: false,
@@ -355,7 +432,20 @@ export default function App() {
     language: 'English',
     tradeNotifications: true,
     newsNotifications: true,
+    avatarId: 'neon_hoodie',
   });
+  const activeTraderId = useMemo(
+    () => savedTraderId || deriveTraderId(authUser?.uid),
+    [savedTraderId, authUser?.uid]
+  );
+  const activeAccountTrades = useMemo(
+    () => trades.filter((t) => t.accountType === accountType),
+    [trades, accountType]
+  );
+  const liveTradesOnly = useMemo(
+    () => trades.filter((t) => t.accountType === 'live'),
+    [trades]
+  );
 
   const effectiveAssets = useMemo<TradingAsset[]>(
     () =>
@@ -435,12 +525,20 @@ export default function App() {
   const potentialProfit = (amount * effectivePayout) / 100;
 
   const toastTimersRef = useRef<number[]>([]);
+  const entryPopupTimerRef = useRef<number | null>(null);
+  const pnlPopupTimerRef = useRef<number | null>(null);
   useEffect(() => {
     return () => {
       for (const id of toastTimersRef.current) {
         window.clearTimeout(id);
       }
       toastTimersRef.current = [];
+      if (entryPopupTimerRef.current !== null) {
+        window.clearTimeout(entryPopupTimerRef.current);
+      }
+      if (pnlPopupTimerRef.current !== null) {
+        window.clearTimeout(pnlPopupTimerRef.current);
+      }
     };
   }, []);
 
@@ -454,8 +552,34 @@ export default function App() {
     toastTimersRef.current.push(timerId);
   }, []);
 
+  const showEntryPopup = useCallback((priceText: string) => {
+    const id = `ep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (entryPopupTimerRef.current !== null) {
+      window.clearTimeout(entryPopupTimerRef.current);
+    }
+    setEntryPopup({ id, priceText });
+    entryPopupTimerRef.current = window.setTimeout(() => {
+      setEntryPopup((cur) => (cur?.id === id ? null : cur));
+      entryPopupTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  const showPnlPopup = useCallback((amountText: string, tone: 'win' | 'loss' | 'shield') => {
+    const id = `pnl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (pnlPopupTimerRef.current !== null) {
+      window.clearTimeout(pnlPopupTimerRef.current);
+    }
+    setPnlPopup({ id, amountText, tone });
+    pnlPopupTimerRef.current = window.setTimeout(() => {
+      setPnlPopup((cur) => (cur?.id === id ? null : cur));
+      pnlPopupTimerRef.current = null;
+    }, 3200);
+  }, []);
+
   const currencyRef = useRef(currency);
   currencyRef.current = currency;
+  const currencyConfigsRef = useRef(currencyConfigs);
+  currencyConfigsRef.current = currencyConfigs;
   const demoBalanceRef = useRef(demoBalance);
   demoBalanceRef.current = demoBalance;
   const liveBalanceRef = useRef(liveBalance);
@@ -491,13 +615,15 @@ export default function App() {
   const inFlightTradeIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    const brand = (platformConfig.brandName || 'Altrix').trim();
+    const brand = (platformConfig.brandName || 'Quttex').trim();
     document.title = `${brand} — Binary & Fixed-Time Trading`;
   }, [platformConfig.brandName]);
 
   const syncUserAccountToCloud = useCallback(
     async (overrides?: {
       displayName?: string;
+      avatarId?: TraderAvatarId;
+      traderId?: string;
       currency?: AccountCurrency;
       activeAccount?: AccountType;
       demoBalance?: number;
@@ -506,9 +632,15 @@ export default function App() {
       riskFreeShields?: number;
       boostCubesCount?: number;
       chartBgTheme?: ChartBgThemeId;
+      language?: AppLanguage;
+      soundEnabled?: boolean;
+      showGrid?: boolean;
+      oneClickTrade?: boolean;
+      tradeNotifications?: boolean;
+      newsNotifications?: boolean;
     }) => {
       const u = authUserRef.current;
-      if (!db || !isCloudVerifiedUser(u)) return;
+      if (!db || !isCloudSignedInUser(u)) return;
       if (userStatus === 'suspended' && !isAdminRef.current) return;
 
       const userRef = doc(db, 'users', u.uid);
@@ -532,7 +664,15 @@ export default function App() {
           let hasFieldUpdate = false;
 
           if (overrides?.displayName !== undefined) {
-            updatePatch.displayName = safeStr(overrides.displayName, 'Altrix', 40);
+            updatePatch.displayName = safeStr(overrides.displayName, 'Quttex', 40);
+            hasFieldUpdate = true;
+          }
+          if (overrides?.avatarId !== undefined && isValidTraderAvatarId(overrides.avatarId)) {
+            updatePatch.avatarId = overrides.avatarId;
+            hasFieldUpdate = true;
+          }
+          if (overrides?.traderId !== undefined && /^\d{6,12}$/.test(overrides.traderId.trim())) {
+            updatePatch.traderId = overrides.traderId.trim();
             hasFieldUpdate = true;
           }
           if (overrides?.currency !== undefined && isValidCurrency(overrides.currency)) {
@@ -574,6 +714,30 @@ export default function App() {
             updatePatch.chartBgTheme = overrides.chartBgTheme;
             hasFieldUpdate = true;
           }
+          if (overrides?.language !== undefined && isValidAppLanguage(overrides.language)) {
+            updatePatch.language = overrides.language;
+            hasFieldUpdate = true;
+          }
+          if (overrides?.soundEnabled !== undefined) {
+            updatePatch.soundEnabled = Boolean(overrides.soundEnabled);
+            hasFieldUpdate = true;
+          }
+          if (overrides?.showGrid !== undefined) {
+            updatePatch.showGrid = Boolean(overrides.showGrid);
+            hasFieldUpdate = true;
+          }
+          if (overrides?.oneClickTrade !== undefined) {
+            updatePatch.oneClickTrade = Boolean(overrides.oneClickTrade);
+            hasFieldUpdate = true;
+          }
+          if (overrides?.tradeNotifications !== undefined) {
+            updatePatch.tradeNotifications = Boolean(overrides.tradeNotifications);
+            hasFieldUpdate = true;
+          }
+          if (overrides?.newsNotifications !== undefined) {
+            updatePatch.newsNotifications = Boolean(overrides.newsNotifications);
+            hasFieldUpdate = true;
+          }
 
           if (!hasFieldUpdate) return;
           await updateDoc(userRef, updatePatch);
@@ -584,9 +748,13 @@ export default function App() {
             uid: u.uid,
             displayName: safeStr(
               overrides?.displayName ?? appSettings.displayName ?? u.displayName,
-              'Altrix',
+              'Quttex',
               40
             ),
+            avatarId: isValidTraderAvatarId(overrides?.avatarId ?? appSettings.avatarId)
+              ? overrides?.avatarId ?? appSettings.avatarId
+              : 'neon_hoodie',
+            traderId: deriveTraderId(u.uid),
             currency:
               overrides?.currency && isValidCurrency(overrides.currency)
                 ? overrides.currency
@@ -608,6 +776,14 @@ export default function App() {
               ? Math.round(safeNum(overrides?.boostCubesCount ?? boostCubesCount, 0, 0, 1000))
               : Math.min(1, Math.round(safeNum(overrides?.boostCubesCount ?? boostCubesCount, 0, 0, 1))),
             kycVerified: isAdminUser ? Boolean(appSettings.kycVerified) : false,
+            contactsVerified: false,
+            twoFactorEnabled: false,
+            language: appSettings.language,
+            soundEnabled: appSettings.soundEnabled,
+            showGrid: appSettings.showGrid,
+            oneClickTrade: appSettings.oneClickTrade,
+            tradeNotifications: appSettings.tradeNotifications,
+            newsNotifications: appSettings.newsNotifications,
             status: isAdminUser ? userStatus : ('active' as const),
             tradeControlMode: isAdminUser ? userTradeControlRef.current : ('normal' as const),
             ...(isValidChartBgThemeId(initialTheme) ? { chartBgTheme: initialTheme } : {}),
@@ -626,8 +802,15 @@ export default function App() {
     },
     [
       accountType,
+      appSettings.avatarId,
       appSettings.displayName,
       appSettings.kycVerified,
+      appSettings.language,
+      appSettings.newsNotifications,
+      appSettings.oneClickTrade,
+      appSettings.showGrid,
+      appSettings.soundEnabled,
+      appSettings.tradeNotifications,
       boostCubesCount,
       riskFreeShields,
       userStatus,
@@ -671,15 +854,23 @@ export default function App() {
           },
         });
       } else {
+        const existingData = cfgSnap.data() as Record<string, unknown>;
         const missing = extractMissingDefaultFields(
-          cfgSnap.data() as Record<string, unknown>,
+          existingData,
           sanitizedPlatform as unknown as Record<string, unknown>
         );
-        if (missing) {
+        const rawExistingBrand = String(existingData.brandName ?? '').trim().toLowerCase();
+        const needsBrandUpgrade =
+          !rawExistingBrand || rawExistingBrand === 'altrix' || rawExistingBrand === 'apextrade';
+        if (missing || needsBrandUpgrade) {
           pendingOps.push({
             ref: cfgRef,
             mode: 'update',
-            data: { ...missing, updatedAt: serverTimestamp() },
+            data: {
+              ...(missing ?? {}),
+              ...(needsBrandUpgrade ? { brandName: DEFAULT_PLATFORM_CONFIG.brandName } : {}),
+              updatedAt: serverTimestamp(),
+            },
           });
         }
       }
@@ -870,7 +1061,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    const minTimer = window.setTimeout(() => setIsMinBootDone(true), 800);
+    const minTimer = window.setTimeout(() => setIsMinBootDone(true), 1050);
     const failSafeTimer = window.setTimeout(() => setIsAuthResolved(true), 3200);
     return () => {
       window.clearTimeout(minTimer);
@@ -882,7 +1073,7 @@ export default function App() {
 
   useEffect(() => {
     if (!isBootComplete) return;
-    const unmountTimer = window.setTimeout(() => setBootSplashMounted(false), 320);
+    const unmountTimer = window.setTimeout(() => setBootSplashMounted(false), 360);
     return () => window.clearTimeout(unmountTimer);
   }, [isBootComplete]);
 
@@ -914,6 +1105,7 @@ export default function App() {
         setIsHelpOpen(false);
         setPortalView((prev) => (prev === 'terminal' ? 'landing' : prev));
         userCreatedAtRef.current = null;
+        setSavedTraderId('');
         setAdminUsersList([]);
         setAdminUids(new Set());
         setAdminTrades([]);
@@ -921,6 +1113,25 @@ export default function App() {
         setTrades([]);
         setPaymentTransactions([]);
         setLiveDepositedTotal(0);
+        setAppSettings({
+          soundEnabled: true,
+          oneClickTrade: true,
+          showGrid: true,
+          displayName: 'Quttex',
+          fullName: 'Quttex Trader',
+          country: 'United States',
+          email: 'trader@quttex.com',
+          phone: '+880 1700-000000',
+          contactsVerified: false,
+          kycVerified: false,
+          twoFactorEnabled: false,
+          language: 'English',
+          tradeNotifications: true,
+          newsNotifications: true,
+          avatarId: 'neon_hoodie',
+        });
+        amountTouchedRef.current = false;
+        setAmount(40);
         setIsAuthResolved(true);
         return;
       }
@@ -951,17 +1162,19 @@ export default function App() {
 
       const chosenFullName = safeStr(
         pendingReg?.fullName || user.displayName || appSettings.fullName,
-        'Altrix Trader',
+        'Quttex Trader',
         80
       );
       const chosenDisplayName = safeStr(
         pendingReg?.fullName || user.displayName || appSettings.displayName,
-        'Altrix',
+        'Quttex',
         40
       );
-      const chosenCountry = safeStr(pendingReg?.country || appSettings.country, 'Bangladesh', 60);
+      const chosenCountry = safeStr(pendingReg?.country || appSettings.country, 'United States', 60);
+      const derivedId = deriveTraderId(user.uid);
+      setSavedTraderId(derivedId);
 
-      if (!cloudVerified) {
+      if (!isCloudSignedInUser(user)) {
         setAppSettings((prev) => ({
           ...prev,
           displayName: chosenDisplayName,
@@ -981,6 +1194,8 @@ export default function App() {
           const initialDoc = {
             uid: user.uid,
             displayName: chosenDisplayName,
+            avatarId: 'neon_hoodie' as TraderAvatarId,
+            traderId: derivedId,
             currency: 'BDT' as AccountCurrency,
             activeAccount: 'demo' as AccountType,
             demoBalance: resolvedAdmin ? roundMoney(demoBalanceRef.current, 10000) : safeDemo,
@@ -993,6 +1208,14 @@ export default function App() {
               ? Math.round(safeNum(boostCubesCount, 0, 0, 1000))
               : Math.min(1, Math.round(safeNum(boostCubesCount, 0, 0, 1))),
             kycVerified: false,
+            contactsVerified: false,
+            twoFactorEnabled: false,
+            language: 'English' as AppLanguage,
+            soundEnabled: true,
+            showGrid: true,
+            oneClickTrade: true,
+            tradeNotifications: true,
+            newsNotifications: true,
             status: 'active' as const,
             tradeControlMode: 'normal' as const,
             ...(isValidChartBgThemeId(initialTheme) ? { chartBgTheme: initialTheme } : {}),
@@ -1018,6 +1241,22 @@ export default function App() {
             phone: String(pd.phone || prev.phone),
             fullName: String(pd.fullName || chosenFullName),
             country: String(pd.country || chosenCountry),
+            kycDocumentType:
+              pd.kycDocumentType === 'nid' ||
+              pd.kycDocumentType === 'passport' ||
+              pd.kycDocumentType === 'driving_license'
+                ? (pd.kycDocumentType as KycDocumentType)
+                : prev.kycDocumentType,
+            kycDocumentMasked:
+              typeof pd.kycDocumentMasked === 'string'
+                ? pd.kycDocumentMasked
+                : prev.kycDocumentMasked,
+            kycDob: typeof pd.kycDob === 'string' ? pd.kycDob : prev.kycDob,
+            kycVerifiedAt: extractTimestampIso(pd.kycVerifiedAt) ?? prev.kycVerifiedAt,
+            contactsVerifiedAt:
+              extractTimestampIso(pd.contactsVerifiedAt) ?? prev.contactsVerifiedAt,
+            twoFactorSecret:
+              typeof pd.twoFactorSecret === 'string' ? pd.twoFactorSecret : prev.twoFactorSecret,
           }));
         } else {
           await setDoc(privateRef, {
@@ -1176,7 +1415,7 @@ export default function App() {
 
   // Authenticated User Real-time Profile, Trades, & Transactions Sync
   useEffect(() => {
-    if (!db || !isCloudVerifiedUser(authUser)) return;
+    if (!db || !isCloudSignedInUser(authUser)) return;
     const activeDb = db;
     const verifiedUser = authUser!;
 
@@ -1187,8 +1426,18 @@ export default function App() {
         const raw = snap.data() as Record<string, unknown>;
         userCreatedAtRef.current = raw.createdAt;
         const parsed = parseUserAccountSnapshot(snap.id, raw);
+        const prevCcy = currencyRef.current;
         setCurrency(parsed.currency);
         currencyRef.current = parsed.currency;
+        const prevMinForCcy = prevCcy === 'BDT' ? 40 : 1;
+        const nextMinForParsed = parsed.currency === 'BDT' ? 40 : 1;
+        if (!amountTouchedRef.current || prevCcy !== parsed.currency) {
+          setAmount((prev) =>
+            !amountTouchedRef.current || (prevCcy !== parsed.currency && prev <= prevMinForCcy)
+              ? nextMinForParsed
+              : Math.max(nextMinForParsed, prev)
+          );
+        }
         setAccountType(parsed.activeAccount);
         setDemoBalance(parsed.demoBalance);
         demoBalanceRef.current = parsed.demoBalance;
@@ -1204,14 +1453,66 @@ export default function App() {
           setChartBgTheme(parsed.chartBgTheme);
           chartBgThemeRef.current = parsed.chartBgTheme;
         }
+        if (parsed.traderId) {
+          setSavedTraderId(parsed.traderId);
+        } else {
+          const derived = deriveTraderId(verifiedUser.uid);
+          setSavedTraderId(derived);
+          void updateDoc(doc(activeDb, 'users', verifiedUser.uid), {
+            traderId: derived,
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined);
+        }
         setAppSettings((prev) => ({
           ...prev,
           displayName: parsed.displayName || prev.displayName,
+          avatarId: parsed.avatarId ?? prev.avatarId,
           kycVerified: parsed.kycVerified,
-          email: verifiedUser.email ?? prev.email,
+          contactsVerified: parsed.contactsVerified ?? prev.contactsVerified,
+          twoFactorEnabled: parsed.twoFactorEnabled ?? prev.twoFactorEnabled,
+          language: parsed.language ?? prev.language,
+          soundEnabled: parsed.soundEnabled ?? prev.soundEnabled,
+          showGrid: parsed.showGrid ?? prev.showGrid,
+          oneClickTrade: parsed.oneClickTrade ?? prev.oneClickTrade,
+          tradeNotifications: parsed.tradeNotifications ?? prev.tradeNotifications,
+          newsNotifications: parsed.newsNotifications ?? prev.newsNotifications,
+          email: verifiedUser.email || prev.email,
         }));
       },
       (err) => logFirestoreWarning(err, OperationType.GET, `users/${verifiedUser.uid}`)
+    );
+
+    const unsubPrivate = onSnapshot(
+      doc(activeDb, 'users', verifiedUser.uid, 'private', 'info'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const pd = snap.data() as Record<string, unknown>;
+        setAppSettings((prev) => ({
+          ...prev,
+          email: typeof pd.email === 'string' && pd.email ? pd.email : prev.email,
+          phone: typeof pd.phone === 'string' && pd.phone ? pd.phone : prev.phone,
+          fullName: typeof pd.fullName === 'string' && pd.fullName ? pd.fullName : prev.fullName,
+          country: typeof pd.country === 'string' && pd.country ? pd.country : prev.country,
+          kycDocumentType:
+            pd.kycDocumentType === 'nid' ||
+            pd.kycDocumentType === 'passport' ||
+            pd.kycDocumentType === 'driving_license'
+              ? pd.kycDocumentType
+              : prev.kycDocumentType,
+          kycDocumentMasked:
+            typeof pd.kycDocumentMasked === 'string'
+              ? pd.kycDocumentMasked
+              : prev.kycDocumentMasked,
+          kycDob: typeof pd.kycDob === 'string' ? pd.kycDob : prev.kycDob,
+          kycVerifiedAt: extractTimestampIso(pd.kycVerifiedAt) ?? prev.kycVerifiedAt,
+          contactsVerifiedAt:
+            extractTimestampIso(pd.contactsVerifiedAt) ?? prev.contactsVerifiedAt,
+          twoFactorSecret:
+            typeof pd.twoFactorSecret === 'string' ? pd.twoFactorSecret : prev.twoFactorSecret,
+        }));
+      },
+      (err) =>
+        logFirestoreWarning(err, OperationType.GET, `users/${verifiedUser.uid}/private/info`)
     );
 
     const tradesQ = query(
@@ -1224,18 +1525,14 @@ export default function App() {
       (snap) => {
         const list: ActiveTrade[] = [];
         snap.forEach((docSnap) => {
-          const parsed = parseTradeSnapshot(docSnap.id, docSnap.data() as Record<string, unknown>);
-          if (parsed.accountType === 'demo' && parsed.status !== 'open') {
-            return;
-          }
-          list.push(parsed);
+          list.push(parseTradeSnapshot(docSnap.id, docSnap.data() as Record<string, unknown>));
         });
-        const { kept, prunedLiveIds } = normalizeVisibleTrades(list);
+        const { kept, prunedIds } = normalizeVisibleTrades(list);
         setTrades(kept);
 
-        if (prunedLiveIds.length > 0) {
+        if (prunedIds.length > 0) {
           const batch = writeBatch(activeDb);
-          for (const oldId of prunedLiveIds.slice(0, 100)) {
+          for (const oldId of prunedIds.slice(0, 100)) {
             batch.delete(doc(activeDb, 'trades', oldId));
           }
           void batch
@@ -1329,6 +1626,7 @@ export default function App() {
     return () => {
       prevTxStatusesRef.current = null;
       unsubUser();
+      unsubPrivate();
       unsubTrades();
       unsubTx();
     };
@@ -1528,10 +1826,18 @@ export default function App() {
       setLiveDepositedTotal((prev) =>
         Math.round((prev / prevRate) * nextRate * 100) / 100
       );
+      const prevMinTrade = currency === 'BDT' ? 40 : 1;
+      const nextMinTrade = nextCurrency === 'BDT' ? 40 : 1;
       setAmount((prev) => {
-        const converted = Math.round((prev / prevRate) * nextRate);
+        if (!amountTouchedRef.current || prev <= prevMinTrade) {
+          return nextMinTrade;
+        }
+        const converted =
+          nextCurrency === 'BDT'
+            ? Math.round((prev / prevRate) * nextRate)
+            : Math.round((prev / prevRate) * nextRate * 100) / 100;
         return Math.max(
-          platformConfig.minTradeAmount,
+          nextMinTrade,
           Math.min(platformConfig.maxTradeAmount, converted)
         );
       });
@@ -1558,7 +1864,6 @@ export default function App() {
     [
       currency,
       currencyConfigs,
-      platformConfig.minTradeAmount,
       platformConfig.maxTradeAmount,
       pushToast,
       syncUserAccountToCloud,
@@ -1612,7 +1917,9 @@ export default function App() {
 
       let demoCredit = 0;
       let liveCredit = 0;
-      const pendingToasts: Omit<ToastItem, 'id'>[] = [];
+      let settledNetDelta = 0;
+      let settledShieldRefund = 0;
+      let lastSettledCcy: AccountCurrency = currencyRef.current;
       const settledLiveUpdates: Array<{
         id: string;
         status: 'won' | 'lost' | 'refunded';
@@ -1672,26 +1979,22 @@ export default function App() {
           }
         }
 
-        if (won) {
+        const ccyLabel = trade.currency ?? currencyRef.current;
+        lastSettledCcy = ccyLabel;
+
+          if (won) {
           const netProfit = (trade.amount * trade.payoutPercent) / 100;
           const totalReturn = trade.amount + netProfit;
           if (trade.accountType === 'demo') demoCredit += totalReturn;
           else liveCredit += totalReturn;
-          const ccyLabel = trade.currency ?? currencyRef.current;
+          settledNetDelta += netProfit;
 
-          pendingToasts.push({
-            title: `${trade.assetName} Won`,
-            subtitle: `+${ccyLabel} ${netProfit.toFixed(2)} credited`,
-            tone: 'win',
+          settledLiveUpdates.push({
+            id: trade.id,
+            status: 'won',
+            exitPrice: settlePrice,
+            profit: netProfit,
           });
-          if (trade.accountType === 'live') {
-            settledLiveUpdates.push({
-              id: trade.id,
-              status: 'won',
-              exitPrice: settlePrice,
-              profit: netProfit,
-            });
-          }
           return {
             ...trade,
             status: 'won' as const,
@@ -1703,21 +2006,14 @@ export default function App() {
         if (tie || trade.riskFree) {
           if (trade.accountType === 'demo') demoCredit += trade.amount;
           else liveCredit += trade.amount;
-          const ccyLabel = trade.currency ?? currencyRef.current;
+          settledShieldRefund += trade.amount;
 
-          pendingToasts.push({
-            title: trade.riskFree ? 'Risk-Free Shield Triggered' : 'Draw — Stake Refunded',
-            subtitle: `${ccyLabel} ${trade.amount.toFixed(2)} returned`,
-            tone: 'shield',
+          settledLiveUpdates.push({
+            id: trade.id,
+            status: 'refunded',
+            exitPrice: settlePrice,
+            profit: 0,
           });
-          if (trade.accountType === 'live') {
-            settledLiveUpdates.push({
-              id: trade.id,
-              status: 'refunded',
-              exitPrice: settlePrice,
-              profit: 0,
-            });
-          }
           return {
             ...trade,
             status: 'refunded' as const,
@@ -1726,20 +2022,13 @@ export default function App() {
           };
         }
 
-        const ccyLabel = trade.currency ?? currencyRef.current;
-        pendingToasts.push({
-          title: `${trade.assetName} Expired`,
-          subtitle: `-${ccyLabel} ${trade.amount.toFixed(2)}`,
-          tone: 'loss',
+        settledNetDelta -= trade.amount;
+        settledLiveUpdates.push({
+          id: trade.id,
+          status: 'lost',
+          exitPrice: settlePrice,
+          profit: -trade.amount,
         });
-        if (trade.accountType === 'live') {
-          settledLiveUpdates.push({
-            id: trade.id,
-            status: 'lost',
-            exitPrice: settlePrice,
-            profit: -trade.amount,
-          });
-        }
         return {
           ...trade,
           status: 'lost' as const,
@@ -1750,8 +2039,8 @@ export default function App() {
 
       if (!anySettled) return;
 
-      // Demo trades do NOT persist in Trade History once settled; Live trades save max 10 latest
-      const { kept: cleanedTrades, prunedLiveIds } = normalizeVisibleTrades(nextTrades);
+      // Keep max 10 latest settled Demo trades & max 10 latest settled Live trades
+      const { kept: cleanedTrades, prunedIds } = normalizeVisibleTrades(nextTrades);
       tradesRef.current = cleanedTrades;
       setTrades(cleanedTrades);
       const nextDemo = roundMoney(demoBalanceRef.current + demoCredit);
@@ -1766,9 +2055,9 @@ export default function App() {
       }
 
       const u = authUserRef.current;
-      if (db && isCloudVerifiedUser(u)) {
+      if (db && isCloudSignedInUser(u)) {
         const activeDb = db;
-        const prunedSet = new Set(prunedLiveIds);
+        const prunedSet = new Set(prunedIds);
         const batch = writeBatch(activeDb);
         let batchCount = 0;
 
@@ -1782,7 +2071,7 @@ export default function App() {
           });
           batchCount++;
         }
-        for (const oldId of prunedLiveIds) {
+        for (const oldId of prunedIds) {
           batch.delete(doc(activeDb, 'trades', oldId));
           batchCount++;
         }
@@ -1800,14 +2089,28 @@ export default function App() {
       }
 
       if (tradeNotifyRef.current) {
-        for (const t of pendingToasts) {
-          pushToast(t);
+        const ccyConfigsSnap = currencyConfigsRef.current;
+        if (settledNetDelta > 0.0001) {
+          showPnlPopup(
+            formatToastMoney(settledNetDelta, lastSettledCcy, ccyConfigsSnap, true),
+            'win'
+          );
+        } else if (settledNetDelta < -0.0001) {
+          showPnlPopup(
+            formatToastMoney(settledNetDelta, lastSettledCcy, ccyConfigsSnap),
+            'loss'
+          );
+        } else if (settledShieldRefund > 0) {
+          showPnlPopup(
+            formatToastMoney(settledShieldRefund, lastSettledCcy, ccyConfigsSnap),
+            'shield'
+          );
         }
       }
     }, 250);
 
     return () => window.clearInterval(timer);
-  }, [openTradesCount, pushToast, syncUserAccountToCloud]);
+  }, [openTradesCount, showPnlPopup, syncUserAccountToCloud]);
 
   const handlePlaceTrade = (direction: 'up' | 'down') => {
     if (platformConfig.maintenanceMode && !isAdmin) {
@@ -1849,16 +2152,17 @@ export default function App() {
     if (amount <= 0) {
       pushToast({
         title: 'Invalid Amount',
-        subtitle: `Enter a trade amount greater than ${activeCurrency} 0.`,
+        subtitle: `Minimum allowed entry is ${minTradeLabel}.`,
         tone: 'info',
       });
       return;
     }
 
-    if (!isAdmin && amount < platformConfig.minTradeAmount) {
+    if (amount < currencyMinTradeAmount) {
+      setAmount(currencyMinTradeAmount);
       pushToast({
-        title: 'Below Minimum Trade',
-        subtitle: `Minimum allowed trade is ${activeCurrency} ${platformConfig.minTradeAmount}.`,
+        title: 'Below Minimum Entry',
+        subtitle: `Minimum allowed trade for ${activeCurrency} is ${minTradeLabel}.`,
         tone: 'info',
       });
       return;
@@ -1921,7 +2225,7 @@ export default function App() {
 
     const now = Date.now();
     const tradeId = `tr-${now}-${Math.random().toString(36).slice(2, 6)}`;
-    const userLabel = safeStr(appSettings.displayName || authUser?.displayName, 'Altrix', 40);
+    const userLabel = safeStr(appSettings.displayName || authUser?.displayName, 'Quttex', 40);
     const newTrade: ActiveTrade = {
       id: tradeId,
       userId: authUser?.uid ?? 'local-trader',
@@ -1944,32 +2248,29 @@ export default function App() {
 
     setTrades((prev) => [newTrade, ...prev]);
 
-    if (db && isCloudVerifiedUser(authUser)) {
-      const verifiedUid = authUser!.uid;
-      // Only Live balance trades are persisted to Trade History in Firestore (never Demo trades)
-      if (newTrade.accountType === 'live') {
-        void setDoc(doc(db, 'trades', tradeId), {
-          id: tradeId,
-          userId: verifiedUid,
-          userLabel,
-          assetId: newTrade.assetId,
-          assetName: newTrade.assetName,
-          direction: newTrade.direction,
-          amount: newTrade.amount,
-          payoutPercent: newTrade.payoutPercent,
-          entryPrice: newTrade.entryPrice,
-          openedAt: newTrade.openedAt,
-          expiresAt: newTrade.expiresAt,
-          durationLabel: newTrade.durationLabel,
-          riskFree: newTrade.riskFree,
-          status: 'open',
-          profit: 0,
-          accountType: newTrade.accountType,
-          currency: activeCurrency,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }).catch((err) => logFirestoreWarning(err, OperationType.CREATE, `trades/${tradeId}`));
-      }
+    if (db && isCloudSignedInUser(authUser)) {
+      const signedInUid = authUser!.uid;
+      void setDoc(doc(db, 'trades', tradeId), {
+        id: tradeId,
+        userId: signedInUid,
+        userLabel,
+        assetId: newTrade.assetId,
+        assetName: newTrade.assetName,
+        direction: newTrade.direction,
+        amount: newTrade.amount,
+        payoutPercent: newTrade.payoutPercent,
+        entryPrice: newTrade.entryPrice,
+        openedAt: newTrade.openedAt,
+        expiresAt: newTrade.expiresAt,
+        durationLabel: newTrade.durationLabel,
+        riskFree: newTrade.riskFree,
+        status: 'open',
+        profit: 0,
+        accountType: newTrade.accountType,
+        currency: activeCurrency,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch((err) => logFirestoreWarning(err, OperationType.CREATE, `trades/${tradeId}`));
 
       void syncUserAccountToCloud({
         demoBalance: nextDemo,
@@ -1979,13 +2280,7 @@ export default function App() {
     }
 
     if (appSettings.tradeNotifications) {
-      pushToast({
-        title: `${direction === 'up' ? 'Up' : 'Down'} · ${selectedAsset.name}`,
-        subtitle: `${activeCurrency} ${amount} for ${durationObj.label} @ ${currentPrice.toFixed(
-          selectedAsset.decimals
-        )}`,
-        tone: 'info',
-      });
+      showEntryPopup(currentPrice.toFixed(selectedAsset.decimals));
     }
   };
 
@@ -2148,7 +2443,7 @@ export default function App() {
       if (db && isAdmin && isCloudVerifiedUser(authUser) && uid !== 'local-trader') {
         const safeUpdates: Record<string, unknown> = { updatedAt: serverTimestamp() };
         if (typeof updates.displayName === 'string') {
-          safeUpdates.displayName = safeStr(updates.displayName, 'Altrix', 40);
+          safeUpdates.displayName = safeStr(updates.displayName, 'Quttex', 40);
         }
         if (updates.currency && isValidCurrency(updates.currency)) {
           safeUpdates.currency = updates.currency;
@@ -2307,8 +2602,8 @@ export default function App() {
           const updated = prev.map((t) =>
             t.id === trade.id ? { ...t, status: outcome, exitPrice, profit } : t
           );
-          const { kept, prunedLiveIds } = normalizeVisibleTrades(updated);
-          prunedIds = prunedLiveIds;
+          const { kept, prunedIds: nextPrunedIds } = normalizeVisibleTrades(updated);
+          prunedIds = nextPrunedIds;
           return kept;
         });
 
@@ -2337,12 +2632,11 @@ export default function App() {
             await runTransaction(activeDb, async (txRunner) => {
               const tradeRef = doc(activeDb, 'trades', trade.id);
               let tradeExists = false;
-              if (trade.accountType === 'live') {
-                const tradeSnap = await txRunner.get(tradeRef);
-                if (!tradeSnap.exists() || tradeSnap.data().status !== 'open') {
-                  return;
-                }
+              const tradeSnap = await txRunner.get(tradeRef);
+              if (tradeSnap.exists() && tradeSnap.data().status === 'open') {
                 tradeExists = true;
+              } else if (trade.accountType === 'live') {
+                return;
               }
 
               let userRef: DocumentReference | null = null;
@@ -2375,7 +2669,7 @@ export default function App() {
               }
             });
 
-            if (trade.accountType === 'live' && prunedIds.length > 0) {
+            if (prunedIds.length > 0) {
               const batch = writeBatch(activeDb);
               for (const oldId of prunedIds.slice(0, 100)) {
                 batch.delete(doc(activeDb, 'trades', oldId));
@@ -2541,7 +2835,7 @@ export default function App() {
       await writeAllDefaultConfigsToFirestore(false, true);
 
       // Recreate clean owner account documents
-      const ownerDisplayName = safeStr(ownerUser.displayName, 'Altrix', 40);
+      const ownerDisplayName = safeStr(ownerUser.displayName, 'Quttex', 40);
       const userDocRef = doc(activeDb, 'users', ownerUser.uid);
       await setDoc(userDocRef, {
         uid: ownerUser.uid,
@@ -2569,7 +2863,7 @@ export default function App() {
         uid: ownerUser.uid,
         email: (ownerUser.email || '').slice(0, 120),
         phone: '+880 1700-000000',
-        fullName: safeStr(ownerUser.displayName, 'Altrix Trader', 80),
+        fullName: safeStr(ownerUser.displayName, 'Quttex Trader', 80),
         country: 'Bangladesh',
         updatedAt: serverTimestamp(),
       });
@@ -2585,6 +2879,8 @@ export default function App() {
       setLiveDepositedTotal(0);
       currencyRef.current = 'BDT';
       setCurrency('BDT');
+      amountTouchedRef.current = false;
+      setAmount(40);
       setAccountType('demo');
       demoBalanceRef.current = 10000;
       setDemoBalance(10000);
@@ -2640,6 +2936,7 @@ export default function App() {
 
   const handleAmountInput = useCallback(
     (raw: string) => {
+      amountTouchedRef.current = true;
       if (raw === '') {
         setAmount(0);
         return;
@@ -2652,10 +2949,18 @@ export default function App() {
     [platformConfig.maxTradeAmount]
   );
 
-  const stepAmount = (delta: number) => {
+  const clampAmountToMin = useCallback(() => {
     setAmount((prev) =>
-      Math.max(platformConfig.minTradeAmount, Math.min(platformConfig.maxTradeAmount, prev + delta))
+      prev < currencyMinTradeAmount ? currencyMinTradeAmount : prev
     );
+  }, [currencyMinTradeAmount]);
+
+  const stepAmount = (delta: number) => {
+    amountTouchedRef.current = true;
+    setAmount((prev) => {
+      const next = Math.round((prev + delta) * 100) / 100;
+      return Math.max(currencyMinTradeAmount, Math.min(platformConfig.maxTradeAmount, next));
+    });
   };
 
   const stepDuration = (delta: number) => {
@@ -2830,6 +3135,19 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleNavSelect('terminal')}
+                title={platformConfig.brandName || 'Quttex'}
+                className="mb-1 rounded-full cursor-pointer transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00F028]"
+              >
+                <QuttexBrandLogo
+                  sizeClass="w-9 h-9"
+                  alt={`${platformConfig.brandName || 'Quttex'} Logo`}
+                  priority
+                />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleNavSelect('terminal')}
                 title="Trading Chart"
                 className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                   activeNav === 'terminal' && !isMarketOpen && !isHelpOpen
@@ -2927,7 +3245,7 @@ export default function App() {
                   className="cursor-pointer focus:outline-none"
                   aria-label="Open Trader Profile"
                 >
-                  <TraderAvatarBadge level={6} size="sm" />
+                  <TraderAvatarBadge level={6} size="sm" avatarId={appSettings.avatarId} />
                 </button>
 
                 {!isPhoneFrame && (
@@ -2992,13 +3310,13 @@ export default function App() {
                       title={`Refill Demo to ${currency} ${defaultDemoTarget.toLocaleString()}`}
                       aria-label="Refill Demo Balance"
                       className={`h-8 px-2 rounded-lg flex items-center gap-1 text-[11px] font-bold transition-colors cursor-pointer shrink-0 ${
-                        demoBalance < Math.max(amount, platformConfig.minTradeAmount)
+                        demoBalance < Math.max(amount, currencyMinTradeAmount)
                           ? 'bg-[#14301D] text-[#2AD365] hover:bg-[#1A3F26]'
                           : 'bg-[#1F2127] text-[#9CA3AF] hover:text-white hover:bg-[#262932]'
                       }`}
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      {demoBalance < Math.max(amount, platformConfig.minTradeAmount) && (
+                      {demoBalance < Math.max(amount, currencyMinTradeAmount) && (
                         <span>Refill</span>
                       )}
                     </button>
@@ -3159,7 +3477,7 @@ export default function App() {
             {!isPhoneFrame && activeNav === 'trades' && (
               <aside className="hidden lg:flex flex-col w-[300px] xl:w-[330px] bg-[#15161A] shrink-0 h-full overflow-hidden z-20 shadow-[12px_0_32px_rgba(0,0,0,0.4)]">
                 <TradesPanel
-                  trades={trades}
+                  trades={activeAccountTrades}
                   currentPrices={currentPricesMap}
                   currency={activeCurrency}
                   variant="expanded"
@@ -3176,7 +3494,7 @@ export default function App() {
                 timeframe={timeframe}
                 onSelectTimeframe={setTimeframe}
                 onOpenAssetPicker={handleOpenAssetPicker}
-                activeTrades={trades}
+                activeTrades={activeAccountTrades}
                 activeIndicators={activeIndicators}
                 onToggleIndicator={handleToggleIndicator}
                 showSignals={showSignals}
@@ -3201,28 +3519,30 @@ export default function App() {
                   <div className="flex items-center gap-1 bg-[#121315] rounded-xl px-1.5 h-10">
                     <button
                       type="button"
-                      onClick={() => stepAmount(-20)}
+                      onClick={() => stepAmount(-currencyTradeStep)}
                       aria-label="Decrease amount"
                       className="w-7 h-7 rounded-lg text-[#8A8F9A] hover:text-white hover:bg-[#22242A] flex items-center justify-center cursor-pointer"
                     >
                       <Minus className="w-3.5 h-3.5" />
                     </button>
                     <div className="px-1 text-center leading-tight">
-                      <div className="text-[9px] text-[#8A8F9A] leading-none">
-                        Amount, {activeCurrency}
+                      <div className="text-[9px] text-[#8A8F9A] leading-none whitespace-nowrap">
+                        Min {minTradeLabel}
                       </div>
                       <input
                         type="number"
-                        min={platformConfig.minTradeAmount}
+                        min={currencyMinTradeAmount}
                         max={platformConfig.maxTradeAmount}
+                        step={currencyTradeStep}
                         value={amount}
                         onChange={(e) => handleAmountInput(e.target.value)}
+                        onBlur={clampAmountToMin}
                         className="w-14 text-center bg-transparent text-xs font-mono-num font-bold text-white focus:outline-none"
                       />
                     </div>
                     <button
                       type="button"
-                      onClick={() => stepAmount(20)}
+                      onClick={() => stepAmount(currencyTradeStep)}
                       aria-label="Increase amount"
                       className="w-7 h-7 rounded-lg text-[#8A8F9A] hover:text-white hover:bg-[#22242A] flex items-center justify-center cursor-pointer"
                     >
@@ -3299,39 +3619,125 @@ export default function App() {
                 </div>
               )}
 
-              {/* Toast Stack */}
-              <div className="pointer-events-none absolute top-13 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 w-[90%] max-w-xs">
-                {toasts.map((toast) => (
-                  <div
-                    key={toast.id}
-                    className={`w-full px-3.5 py-2 rounded-xl border shadow-xl flex items-center gap-2.5 text-xs ${
+              {/* Entry Price Point Pop-Up & System Toasts (Top-Center) */}
+              {(entryPopup || toasts.length > 0) && (
+                <div className="pointer-events-none absolute top-13 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 w-[92%] max-w-[332px]">
+                  {entryPopup && (
+                    <div
+                      key={entryPopup.id}
+                      className="inline-flex items-center gap-2 h-8 px-3.5 rounded-lg bg-[#13151B]/95 border border-white/[0.1] backdrop-blur-md shadow-[0_10px_26px_rgba(0,0,0,0.6)] animate-fade-scale"
+                    >
+                      <svg
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        aria-hidden="true"
+                        className="w-3.5 h-3.5 text-[#8E96A4] shrink-0"
+                      >
+                        <circle cx="8" cy="8" r="5" stroke="currentColor" strokeWidth="1.25" />
+                        <circle cx="8" cy="8" r="1.4" fill="currentColor" />
+                      </svg>
+                      <span className="font-mono-num text-[12.5px] font-semibold tracking-[0.015em] text-[#F3F4F6] whitespace-nowrap">
+                        {entryPopup.priceText}
+                      </span>
+                    </div>
+                  )}
+
+                  {toasts.map((toast) => {
+                    const cardStyle =
                       toast.tone === 'win'
-                        ? 'bg-[#12291B]/95 border-[#2AD365]/50 text-white'
+                        ? 'bg-[#121B16]/95 border-[#24C46D]/35'
                         : toast.tone === 'loss'
-                        ? 'bg-[#2C161A]/95 border-[#FF5A65]/50 text-white'
+                        ? 'bg-[#1D1316]/95 border-[#F2525E]/35'
                         : toast.tone === 'shield'
-                        ? 'bg-[#122431]/95 border-[#38BDF8]/50 text-white'
-                        : 'bg-[#1E2026]/95 border-[#32353E] text-white'
+                        ? 'bg-[#121A22]/95 border-[#38BDF8]/35'
+                        : 'bg-[#15171D]/95 border-white/[0.09]';
+
+                    const iconColor =
+                      toast.tone === 'win'
+                        ? 'text-[#2AD365]'
+                        : toast.tone === 'loss'
+                        ? 'text-[#FF5A65]'
+                        : toast.tone === 'shield'
+                        ? 'text-[#38BDF8]'
+                        : 'text-[#9CA3AF]';
+
+                    return (
+                      <div
+                        key={toast.id}
+                        className={`w-full px-3 py-2 rounded-xl border backdrop-blur-md shadow-[0_10px_28px_rgba(0,0,0,0.6)] flex items-center gap-2.5 animate-fade-scale ${cardStyle}`}
+                      >
+                        <div className={`shrink-0 flex items-center justify-center ${iconColor}`}>
+                          {toast.tone === 'win' ? (
+                            <CheckCircle2 className="w-4 h-4" />
+                          ) : toast.tone === 'loss' ? (
+                            <XCircle className="w-4 h-4" />
+                          ) : toast.tone === 'shield' ? (
+                            <Shield className="w-4 h-4" />
+                          ) : (
+                            <Info className="w-4 h-4" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[12px] font-semibold text-white leading-tight truncate">
+                            {toast.title}
+                          </div>
+                          <div className="text-[11px] text-[#9BA3B2] leading-tight mt-0.5 truncate">
+                            {toast.subtitle}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Dedicated Settled Profit / Loss Pop-Up Bar (Separate Spot, Amount Only) */}
+              {pnlPopup && (
+                <div
+                  className={`pointer-events-none absolute ${
+                    !isPhoneFrame && !isRightPanelOpen
+                      ? 'bottom-[70px] lg:bottom-[120px]'
+                      : 'bottom-[68px]'
+                  } left-1/2 -translate-x-1/2 z-30 flex justify-center`}
+                >
+                  <div
+                    key={pnlPopup.id}
+                    className={`relative overflow-hidden inline-flex items-center gap-2.5 h-8.5 px-3.5 rounded-lg bg-[#121419]/96 backdrop-blur-md border shadow-[0_12px_30px_rgba(0,0,0,0.68)] animate-fade-scale ${
+                      pnlPopup.tone === 'win'
+                        ? 'border-[#24C46D]/35'
+                        : pnlPopup.tone === 'loss'
+                        ? 'border-[#F2525E]/35'
+                        : 'border-[#38BDF8]/35'
                     }`}
                   >
-                    {toast.tone === 'win' ? (
-                      <CheckCircle2 className="w-4 h-4 text-[#2AD365] shrink-0" />
-                    ) : toast.tone === 'loss' ? (
-                      <XCircle className="w-4 h-4 text-[#FF5A65] shrink-0" />
-                    ) : toast.tone === 'shield' ? (
-                      <Shield className="w-4 h-4 text-[#38BDF8] shrink-0" />
-                    ) : (
-                      <Info className="w-4 h-4 text-[#2AD365] shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="font-bold truncate">{toast.title}</div>
-                      <div className="text-[11px] text-[#B5BAC4] font-mono-num truncate">
-                        {toast.subtitle}
-                      </div>
-                    </div>
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 top-0 h-px bg-white/[0.06]"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className={`w-[2.5px] h-3.5 rounded-full shrink-0 ${
+                        pnlPopup.tone === 'win'
+                          ? 'bg-[#24C46D]'
+                          : pnlPopup.tone === 'loss'
+                          ? 'bg-[#F2525E]'
+                          : 'bg-[#38BDF8]'
+                      }`}
+                    />
+                    <span
+                      className={`font-mono-num text-[13.5px] font-bold tracking-[-0.01em] whitespace-nowrap ${
+                        pnlPopup.tone === 'win'
+                          ? 'text-[#2AD365]'
+                          : pnlPopup.tone === 'loss'
+                          ? 'text-[#FF5A65]'
+                          : 'text-[#38BDF8]'
+                      }`}
+                    >
+                      {pnlPopup.amountText}
+                    </span>
                   </div>
-                ))}
-              </div>
+                </div>
+              )}
             </main>
 
             {/* ================= DESKTOP RIGHT SIDEBAR ================= */}
@@ -3342,7 +3748,7 @@ export default function App() {
                   <div className="bg-[#111215] rounded-xl h-10.5 px-1 flex items-center justify-between gap-0.5">
                     <button
                       type="button"
-                      onClick={() => stepAmount(-20)}
+                      onClick={() => stepAmount(-currencyTradeStep)}
                       aria-label="Decrease amount"
                       className="w-6.5 h-6.5 rounded-lg text-[#9CA3AF] hover:text-white hover:bg-[#22242A] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
                     >
@@ -3350,20 +3756,22 @@ export default function App() {
                     </button>
                     <div className="text-center min-w-0 flex-1">
                       <div className="text-[9.5px] text-[#8A8F9A] leading-none mb-0.5 truncate">
-                        Amount, {activeCurrency}
+                        Amount · Min {minTradeLabel}
                       </div>
                       <input
                         type="number"
-                        min={platformConfig.minTradeAmount}
+                        min={currencyMinTradeAmount}
                         max={platformConfig.maxTradeAmount}
+                        step={currencyTradeStep}
                         value={amount}
                         onChange={(e) => handleAmountInput(e.target.value)}
+                        onBlur={clampAmountToMin}
                         className="w-full text-center bg-transparent text-[13px] font-bold text-white font-mono-num focus:outline-none"
                       />
                     </div>
                     <button
                       type="button"
-                      onClick={() => stepAmount(20)}
+                      onClick={() => stepAmount(currencyTradeStep)}
                       aria-label="Increase amount"
                       className="w-6.5 h-6.5 rounded-lg text-[#9CA3AF] hover:text-white hover:bg-[#22242A] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
                     >
@@ -3454,7 +3862,7 @@ export default function App() {
 
                   {/* One-Tap Demo Refill Banner when Demo balance runs low */}
                   {accountType === 'demo' &&
-                    demoBalance < Math.max(amount, platformConfig.minTradeAmount) && (
+                    demoBalance < Math.max(amount, currencyMinTradeAmount) && (
                       <button
                         type="button"
                         onClick={handleRefillDemoBalance}
@@ -3507,7 +3915,7 @@ export default function App() {
                         : 'border-transparent text-[#8A8F9A] hover:text-white'
                     }`}
                   >
-                    Trades ({trades.length})
+                    Trades ({activeAccountTrades.length})
                   </button>
                   <button
                     type="button"
@@ -3524,7 +3932,7 @@ export default function App() {
 
                 <div className="flex-1 min-h-0 overflow-hidden">
                   {desktopSideTab === 'trades' && (
-                    <TradesPanel trades={trades} currentPrices={currentPricesMap} currency={activeCurrency} />
+                    <TradesPanel trades={activeAccountTrades} currentPrices={currentPricesMap} currency={activeCurrency} />
                   )}
                   {desktopSideTab === 'store' && (
                     <StorePanel
@@ -3573,7 +3981,7 @@ export default function App() {
                   </button>
                 </div>
                 <div className="flex-1 min-h-0 overflow-hidden">
-                  <TradesPanel trades={trades} currentPrices={currentPricesMap} currency={activeCurrency} />
+                  <TradesPanel trades={activeAccountTrades} currentPrices={currentPricesMap} currency={activeCurrency} />
                 </div>
               </div>
             )}
@@ -3603,26 +4011,30 @@ export default function App() {
                   <div className="bg-[#131417] border border-[#2A2C32] rounded-xl h-10 px-1 flex items-center justify-between">
                     <button
                       type="button"
-                      onClick={() => stepAmount(-20)}
+                      onClick={() => stepAmount(-currencyTradeStep)}
                       aria-label="Decrease amount"
                       className="w-7.5 h-7.5 rounded-lg text-[#7D828D] active:bg-[#23252C] flex items-center justify-center cursor-pointer"
                     >
                       <Minus className="w-3.5 h-3.5" />
                     </button>
-                    <div className="text-center leading-tight">
-                      <div className="text-[9.5px] text-[#8A8F9A]">Amount, {activeCurrency}</div>
+                    <div className="text-center leading-tight min-w-0">
+                      <div className="text-[9.5px] text-[#8A8F9A] truncate">
+                        Min {minTradeLabel}
+                      </div>
                       <input
                         type="number"
-                        min={platformConfig.minTradeAmount}
+                        min={currencyMinTradeAmount}
                         max={platformConfig.maxTradeAmount}
+                        step={currencyTradeStep}
                         value={amount}
                         onChange={(e) => handleAmountInput(e.target.value)}
+                        onBlur={clampAmountToMin}
                         className="w-13 text-center bg-transparent text-[13.5px] font-bold text-white font-mono-num focus:outline-none"
                       />
                     </div>
                     <button
                       type="button"
-                      onClick={() => stepAmount(20)}
+                      onClick={() => stepAmount(currencyTradeStep)}
                       aria-label="Increase amount"
                       className="w-7.5 h-7.5 rounded-lg text-[#E5E7EB] active:bg-[#23252C] flex items-center justify-center cursor-pointer"
                     >
@@ -3696,7 +4108,7 @@ export default function App() {
                 </div>
 
                 {accountType === 'demo' &&
-                  demoBalance < Math.max(amount, platformConfig.minTradeAmount) && (
+                  demoBalance < Math.max(amount, currencyMinTradeAmount) && (
                     <button
                       type="button"
                       onClick={handleRefillDemoBalance}
@@ -3998,7 +4410,7 @@ export default function App() {
           isOpen={isProfileOpen}
           onClose={() => setIsProfileOpen(false)}
           isPhoneFrame={isPhoneFrame}
-          trades={trades}
+          trades={liveTradesOnly}
           liveDepositedTotal={liveDepositedTotal}
           boostCubesCount={boostCubesCount}
           onUseBoostCube={() => {
@@ -4023,22 +4435,64 @@ export default function App() {
           onOpenWalletDeposit={() => setIsWalletOpen(true)}
           settings={appSettings}
           onUpdateSettings={(next) => {
+            const prevSettings = appSettings;
             setAppSettings(next);
-            void syncUserAccountToCloud({ displayName: next.displayName });
-            if (db && isCloudVerifiedUser(authUser) && authUser) {
+
+            const userPatch: {
+              displayName?: string;
+              avatarId?: TraderAvatarId;
+              language?: AppLanguage;
+              soundEnabled?: boolean;
+              showGrid?: boolean;
+              oneClickTrade?: boolean;
+              tradeNotifications?: boolean;
+              newsNotifications?: boolean;
+            } = {};
+            if (next.displayName !== prevSettings.displayName) {
+              userPatch.displayName = next.displayName;
+            }
+            if (next.avatarId !== prevSettings.avatarId) {
+              userPatch.avatarId = next.avatarId;
+            }
+            if (next.language !== prevSettings.language) {
+              userPatch.language = next.language;
+            }
+            if (next.soundEnabled !== prevSettings.soundEnabled) {
+              userPatch.soundEnabled = next.soundEnabled;
+            }
+            if (next.showGrid !== prevSettings.showGrid) {
+              userPatch.showGrid = next.showGrid;
+            }
+            if (next.oneClickTrade !== prevSettings.oneClickTrade) {
+              userPatch.oneClickTrade = next.oneClickTrade;
+            }
+            if (next.tradeNotifications !== prevSettings.tradeNotifications) {
+              userPatch.tradeNotifications = next.tradeNotifications;
+            }
+            if (next.newsNotifications !== prevSettings.newsNotifications) {
+              userPatch.newsNotifications = next.newsNotifications;
+            }
+            if (Object.keys(userPatch).length > 0) {
+              void syncUserAccountToCloud(userPatch);
+            }
+
+            const privateChanged =
+              next.email !== prevSettings.email ||
+              next.phone !== prevSettings.phone ||
+              next.fullName !== prevSettings.fullName ||
+              next.country !== prevSettings.country;
+            if (privateChanged && db && isCloudSignedInUser(authUser) && authUser) {
               const privateRef = doc(db, 'users', authUser.uid, 'private', 'info');
               const privatePayload = {
                 uid: authUser.uid,
                 email: (next.email || authUser.email || '').slice(0, 120),
                 phone: (next.phone || '').slice(0, 32),
-                fullName: safeStr(next.fullName, 'Altrix Trader', 80),
+                fullName: safeStr(next.fullName, 'Quttex Trader', 80),
                 country: safeStr(next.country, 'Bangladesh', 60),
                 updatedAt: serverTimestamp(),
               };
-              void updateDoc(privateRef, privatePayload).catch(() =>
-                setDoc(privateRef, privatePayload).catch((err) =>
-                  logFirestoreWarning(err, OperationType.WRITE, `users/${authUser.uid}/private/info`)
-                )
+              void setDoc(privateRef, privatePayload, { merge: true }).catch((err) =>
+                logFirestoreWarning(err, OperationType.WRITE, `users/${authUser.uid}/private/info`)
               );
             }
           }}
@@ -4050,10 +4504,149 @@ export default function App() {
           currencyConfigs={currencyConfigs}
           smartStatusUsdTarget={platformConfig.smartStatusUsdTarget}
           brandName={platformConfig.brandName}
+          traderId={activeTraderId}
           onApplyCurrencySetup={handleApplyCurrencySetup}
-          authUserEmail={
-            isAdmin ? getUserNormalizedEmail(authUser) || authUser?.email || null : null
-          }
+          authUserEmail={getUserNormalizedEmail(authUser) || authUser?.email || null}
+          authProviderHasPassword={Boolean(
+            authUser?.providerData?.some((p) => p.providerId === 'password')
+          )}
+          authEmailVerified={Boolean(authUser?.emailVerified)}
+          onSendEmailVerification={async () => {
+            await resendVerificationEmail();
+          }}
+          onReloadEmailVerification={async () => {
+            const refreshed = await reloadCurrentUser();
+            if (refreshed) {
+              setAuthUser(refreshed);
+              return Boolean(refreshed.emailVerified);
+            }
+            return false;
+          }}
+          onSubmitKycVerification={async (payload: KycVerificationSubmitPayload) => {
+            const verifiedAt = new Date().toISOString();
+            const safeDocType: KycDocumentType = payload.docType;
+            if (db && isCloudSignedInUser(authUser) && authUser) {
+              const userRef = doc(db, 'users', authUser.uid);
+              const privateRef = doc(db, 'users', authUser.uid, 'private', 'info');
+              await syncUserAccountToCloud();
+              const batch = writeBatch(db);
+              batch.update(userRef, {
+                kycVerified: true,
+                updatedAt: serverTimestamp(),
+              });
+              batch.set(
+                privateRef,
+                {
+                  uid: authUser.uid,
+                  email: (appSettings.email || authUser.email || '').slice(0, 120),
+                  phone: (appSettings.phone || '').slice(0, 32),
+                  fullName: payload.fullName.slice(0, 80),
+                  country: payload.country.slice(0, 60),
+                  kycDocumentType: safeDocType,
+                  kycDocumentMasked: payload.maskedDocNumber.slice(0, 32),
+                  kycDob: payload.dob.slice(0, 16),
+                  kycVerifiedAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+              await batch.commit();
+            }
+            setAppSettings((prev) => ({
+              ...prev,
+              kycVerified: true,
+              fullName: payload.fullName,
+              country: payload.country,
+              kycDocumentType: safeDocType,
+              kycDocumentMasked: payload.maskedDocNumber,
+              kycDob: payload.dob,
+              kycVerifiedAt: verifiedAt,
+            }));
+          }}
+          onSubmitContactsVerification={async (payload: ContactsVerificationSubmitPayload) => {
+            const verifiedAt = new Date().toISOString();
+            if (db && isCloudSignedInUser(authUser) && authUser) {
+              const userRef = doc(db, 'users', authUser.uid);
+              const privateRef = doc(db, 'users', authUser.uid, 'private', 'info');
+              await syncUserAccountToCloud();
+              const batch = writeBatch(db);
+              batch.update(userRef, {
+                contactsVerified: true,
+                updatedAt: serverTimestamp(),
+              });
+              batch.set(
+                privateRef,
+                {
+                  uid: authUser.uid,
+                  email: payload.email.slice(0, 120),
+                  phone: payload.phone.slice(0, 32),
+                  fullName: safeStr(appSettings.fullName, 'Quttex Trader', 80),
+                  country: safeStr(appSettings.country, 'Bangladesh', 60),
+                  contactsVerifiedAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+              await batch.commit();
+            }
+            setAppSettings((prev) => ({
+              ...prev,
+              email: payload.email,
+              phone: payload.phone,
+              contactsVerified: true,
+              contactsVerifiedAt: verifiedAt,
+            }));
+          }}
+          onToggleTwoFactor={async (payload: TwoFactorTogglePayload) => {
+            if (db && isCloudSignedInUser(authUser) && authUser) {
+              const userRef = doc(db, 'users', authUser.uid);
+              const privateRef = doc(db, 'users', authUser.uid, 'private', 'info');
+              await syncUserAccountToCloud();
+              const batch = writeBatch(db);
+              batch.update(userRef, {
+                twoFactorEnabled: payload.enabled,
+                updatedAt: serverTimestamp(),
+              });
+              batch.set(
+                privateRef,
+                {
+                  uid: authUser.uid,
+                  email: (appSettings.email || authUser.email || '').slice(0, 120),
+                  phone: (appSettings.phone || '').slice(0, 32),
+                  fullName: safeStr(appSettings.fullName, 'Quttex Trader', 80),
+                  country: safeStr(appSettings.country, 'Bangladesh', 60),
+                  twoFactorSecret: payload.secret.slice(0, 64),
+                  twoFactorEnabledAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+              await batch.commit();
+            }
+            setAppSettings((prev) => ({
+              ...prev,
+              twoFactorEnabled: payload.enabled,
+              twoFactorSecret: payload.secret,
+            }));
+          }}
+          onUpdatePassword={async (currPass: string, nextPass: string) => {
+            try {
+              await updateFirebaseUserPassword(currPass, nextPass);
+            } catch (err) {
+              throw new Error(formatFirebaseAuthError(err));
+            }
+          }}
+          onSendPasswordReset={async () => {
+            const targetEmail = authUser?.email || appSettings.email;
+            if (!targetEmail) {
+              throw new Error('No email address found on this account.');
+            }
+            try {
+              await resetPasswordWithEmail(targetEmail);
+            } catch (err) {
+              throw new Error(formatFirebaseAuthError(err));
+            }
+          }}
           isAdmin={isAdmin}
           isPendingOwnerVerification={Boolean(
             authUser && !isAdmin && isOwnerEmailCandidate(authUser)
@@ -4156,7 +4749,7 @@ export default function App() {
             const note = rawNote.slice(0, 140);
             const safeLabel = safeStr(
               appSettings.displayName || authUser?.displayName,
-              'Altrix',
+              'Quttex',
               40
             );
 
@@ -4173,7 +4766,7 @@ export default function App() {
               ...prev,
             ]);
 
-            if (db && isCloudVerifiedUser(authUser) && authUser) {
+            if (db && isCloudSignedInUser(authUser) && authUser) {
               void setDoc(doc(db, 'transactions', txId), {
                 id: txId,
                 userId: authUser.uid,
@@ -4238,7 +4831,7 @@ export default function App() {
             const safeNote = destination.slice(0, 140);
             const safeLabel = safeStr(
               appSettings.displayName || authUser?.displayName,
-              'Altrix',
+              'Quttex',
               40
             );
 
@@ -4255,7 +4848,7 @@ export default function App() {
               ...prev,
             ]);
 
-            if (db && isCloudVerifiedUser(authUser) && authUser) {
+            if (db && isCloudSignedInUser(authUser) && authUser) {
               const activeDb = db;
               const verifiedUid = authUser.uid;
               void runTransaction(activeDb, async (txRunner) => {
@@ -4339,7 +4932,7 @@ export default function App() {
                 : `Vault → ${currency} Account`;
             const safeLabel = safeStr(
               appSettings.displayName || authUser?.displayName,
-              'Altrix',
+              'Quttex',
               40
             );
 
@@ -4356,7 +4949,7 @@ export default function App() {
               ...prev,
             ]);
 
-            if (db && isCloudVerifiedUser(authUser) && authUser) {
+            if (db && isCloudSignedInUser(authUser) && authUser) {
               const activeDb = db;
               const verifiedUid = authUser.uid;
               void runTransaction(activeDb, async (txRunner) => {
@@ -4449,7 +5042,7 @@ export default function App() {
                 : [
                     {
                       uid: authUser?.uid ?? 'local-trader',
-                      displayName: appSettings.displayName || platformConfig.brandName || 'Altrix',
+                      displayName: appSettings.displayName || platformConfig.brandName || 'Quttex',
                       currency,
                       activeAccount: accountType,
                       demoBalance,
@@ -4484,7 +5077,7 @@ export default function App() {
                 : paymentTransactions.map((tx) => ({
                     ...tx,
                     userId: authUser?.uid ?? 'local-trader',
-                    userLabel: appSettings.displayName || platformConfig.brandName || 'Altrix',
+                    userLabel: appSettings.displayName || platformConfig.brandName || 'Quttex',
                     currency,
                   }))
             }

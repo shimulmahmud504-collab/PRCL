@@ -2,6 +2,7 @@ import {
   AccountCurrency,
   AccountType,
   ActiveTrade,
+  AppLanguage,
   ChartBgThemeId,
   CurrencyConfig,
   FirestoreUserAccount,
@@ -11,6 +12,7 @@ import {
   PlatformConfig,
   PromoCodeConfig,
   TradeControlMode,
+  TraderAvatarId,
 } from '../types/trading';
 import {
   DEFAULT_CURRENCY_CONFIGS,
@@ -98,7 +100,7 @@ export function sanitizePlatformConfig(next: PlatformConfig): PlatformConfig {
       Math.round(safeNum(next.globalVolatilityMultiplier, 1, 0.2, 3.0) * 100) / 100,
     announcementText:
       typeof next.announcementText === 'string' ? next.announcementText.trim().slice(0, 200) : '',
-    brandName: safeStr(next.brandName, 'Altrix', 40),
+    brandName: safeStr(next.brandName, 'Quttex', 40),
     minTradeAmount: minTrade,
     maxTradeAmount: maxTrade,
     smartStatusUsdTarget:
@@ -291,7 +293,14 @@ export function parsePlatformConfigSnapshot(d: Record<string, unknown>): Platfor
       d.globalVolatilityMultiplier ?? DEFAULT_PLATFORM_CONFIG.globalVolatilityMultiplier
     ),
     announcementText: String(d.announcementText ?? DEFAULT_PLATFORM_CONFIG.announcementText),
-    brandName: String(d.brandName ?? DEFAULT_PLATFORM_CONFIG.brandName),
+    brandName: (() => {
+      const rawBrand = String(d.brandName ?? DEFAULT_PLATFORM_CONFIG.brandName).trim();
+      const lower = rawBrand.toLowerCase();
+      if (!rawBrand || lower === 'altrix' || lower === 'apextrade') {
+        return DEFAULT_PLATFORM_CONFIG.brandName;
+      }
+      return rawBrand;
+    })(),
     minTradeAmount: Number(d.minTradeAmount ?? DEFAULT_PLATFORM_CONFIG.minTradeAmount),
     maxTradeAmount: Number(d.maxTradeAmount ?? DEFAULT_PLATFORM_CONFIG.maxTradeAmount),
     smartStatusUsdTarget: Number(
@@ -388,13 +397,38 @@ export function parsePaymentMethodSnapshot(
   });
 }
 
+const VALID_AVATAR_IDS = new Set<TraderAvatarId>([
+  'neon_hoodie',
+  'gold_bull',
+  'cyber_wolf',
+  'emerald_ninja',
+  'crimson_bear',
+  'obsidian_bot',
+  'royal_falcon',
+  'titanium_astro',
+]);
+
+export function isValidTraderAvatarId(val: unknown): val is TraderAvatarId {
+  return typeof val === 'string' && VALID_AVATAR_IDS.has(val as TraderAvatarId);
+}
+
+const VALID_LANGUAGES = new Set<AppLanguage>(['English', 'বাংলা', 'हिन्दी', 'Español']);
+
+export function isValidAppLanguage(val: unknown): val is AppLanguage {
+  return typeof val === 'string' && VALID_LANGUAGES.has(val as AppLanguage);
+}
+
 export function parseUserAccountSnapshot(
   uid: string,
   d: Record<string, unknown>
 ): FirestoreUserAccount {
   return {
     uid,
-    displayName: safeStr(d.displayName, 'Trader', 40),
+    displayName: safeStr(d.displayName, 'Quttex', 40),
+    ...(isValidTraderAvatarId(d.avatarId) ? { avatarId: d.avatarId } : {}),
+    ...(typeof d.traderId === 'string' && /^[0-9]{6,16}$/.test(d.traderId)
+      ? { traderId: d.traderId }
+      : {}),
     currency: isValidCurrency(d.currency) ? d.currency : 'BDT',
     activeAccount: (d.activeAccount === 'live' ? 'live' : 'demo') as AccountType,
     demoBalance: roundMoney(d.demoBalance, 10000),
@@ -403,6 +437,22 @@ export function parseUserAccountSnapshot(
     riskFreeShields: Math.round(safeNum(d.riskFreeShields, 0, 0, 10000)),
     boostCubesCount: Math.round(safeNum(d.boostCubesCount, 0, 0, 1000)),
     kycVerified: Boolean(d.kycVerified),
+    ...(typeof d.contactsVerified === 'boolean'
+      ? { contactsVerified: d.contactsVerified }
+      : {}),
+    ...(typeof d.twoFactorEnabled === 'boolean'
+      ? { twoFactorEnabled: d.twoFactorEnabled }
+      : {}),
+    ...(isValidAppLanguage(d.language) ? { language: d.language } : {}),
+    ...(typeof d.soundEnabled === 'boolean' ? { soundEnabled: d.soundEnabled } : {}),
+    ...(typeof d.showGrid === 'boolean' ? { showGrid: d.showGrid } : {}),
+    ...(typeof d.oneClickTrade === 'boolean' ? { oneClickTrade: d.oneClickTrade } : {}),
+    ...(typeof d.tradeNotifications === 'boolean'
+      ? { tradeNotifications: d.tradeNotifications }
+      : {}),
+    ...(typeof d.newsNotifications === 'boolean'
+      ? { newsNotifications: d.newsNotifications }
+      : {}),
     status: d.status === 'suspended' ? 'suspended' : 'active',
     tradeControlMode: (
       d.tradeControlMode === 'force_win' || d.tradeControlMode === 'force_loss'

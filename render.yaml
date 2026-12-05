@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: apextrade-terminal
+    name: quttex-terminal
     runtime: node
     plan: free
     autoDeploy: true

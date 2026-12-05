@@ -2,13 +2,16 @@ import { FirebaseApp, FirebaseOptions, initializeApp } from 'firebase/app';
 import {
   Auth,
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   getAuth,
   GoogleAuthProvider,
+  reauthenticateWithCredential,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut as firebaseSignOut,
+  updatePassword,
   updateProfile,
   User,
 } from 'firebase/auth';
@@ -215,6 +218,33 @@ export async function reloadCurrentUser(): Promise<User | null> {
   return auth.currentUser;
 }
 
+export async function updateFirebaseUserPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  const user = auth?.currentUser;
+  if (!user) {
+    throw new Error('Please sign in again before changing your password.');
+  }
+  const hasPasswordProvider = Boolean(
+    user.providerData?.some((p) => p.providerId === 'password')
+  );
+  if (!hasPasswordProvider) {
+    throw new Error(
+      'This account uses Google Sign-In. Manage your password in your Google Account or send a password reset email.'
+    );
+  }
+  if (!user.email) {
+    throw new Error('Account email is required to update password.');
+  }
+  if (!currentPassword.trim()) {
+    throw new Error('Enter your current password to verify your identity.');
+  }
+  const cred = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, cred);
+  await updatePassword(user, newPassword);
+}
+
 export function formatFirebaseAuthError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '');
   const code = (err as { code?: string })?.code ?? '';
@@ -287,6 +317,10 @@ export function isVerifiedOwnerEmail(user: User | null | undefined): boolean {
 
 export function isCloudVerifiedUser(user: User | null | undefined): user is User {
   return Boolean(user && (user.emailVerified || isVerifiedOwnerEmail(user)));
+}
+
+export function isCloudSignedInUser(user: User | null | undefined): user is User {
+  return Boolean(user && user.uid);
 }
 
 export function isFirestorePermissionError(err: unknown): boolean {

@@ -4,12 +4,14 @@ export interface CountryOption {
 }
 
 export const POPULAR_COUNTRIES: CountryOption[] = [
+  { code: 'US', name: 'United States' },
+  { code: 'GB', name: 'United Kingdom' },
+  { code: 'AE', name: 'United Arab Emirates' },
+  { code: 'MY', name: 'Malaysia' },
+  { code: 'SA', name: 'Saudi Arabia' },
   { code: 'BD', name: 'Bangladesh' },
   { code: 'IN', name: 'India' },
   { code: 'PK', name: 'Pakistan' },
-  { code: 'AE', name: 'United Arab Emirates' },
-  { code: 'GB', name: 'United Kingdom' },
-  { code: 'US', name: 'United States' },
 ];
 
 export const ALL_COUNTRIES: CountryOption[] = [

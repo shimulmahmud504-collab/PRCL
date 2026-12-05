@@ -1,12 +1,29 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AccountCurrency, AccountType, ActiveTrade, CurrencyConfig } from '../types/trading';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
+import {
+  AccountCurrency,
+  AccountType,
+  ActiveTrade,
+  AppLanguage,
+  CurrencyConfig,
+  KycDocumentType,
+  TraderAvatarId,
+} from '../types/trading';
 import { DEFAULT_CURRENCY_CONFIGS, convertBdtToCurrency } from '../data/platformDefaults';
-import { TraderAvatarPortrait } from './Icons';
+import { TRADER_AVATAR_OPTIONS, TraderAvatarPortrait } from './Icons';
 import { SettingsCurrencySelector, CurrencyApplyPayload } from './AddAccountView';
+import {
+  buildOtpAuthUri,
+  generateBase32Secret,
+  validateContactInputs,
+  validateKycSubmission,
+  verifyTotpCode,
+} from '../utils/verification';
 import {
   AlertCircle,
   Bell,
   Box,
+  Camera,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -15,11 +32,14 @@ import {
   Coins,
   Copy,
   Download,
+  ExternalLink,
   Globe,
   KeyRound,
   Link2,
+  Lock,
   LogOut,
   Mail,
+  QrCode,
   RefreshCw,
   Settings as SettingsIcon,
   ShieldCheck,
@@ -46,9 +66,35 @@ export interface AppSettingsState {
   contactsVerified: boolean;
   kycVerified: boolean;
   twoFactorEnabled: boolean;
-  language: 'English' | 'বাংলা' | 'हिन्दी' | 'Español';
+  language: AppLanguage;
   tradeNotifications: boolean;
   newsNotifications: boolean;
+  avatarId: TraderAvatarId;
+  kycDocumentType?: KycDocumentType;
+  kycDocumentMasked?: string;
+  kycDob?: string;
+  kycVerifiedAt?: string;
+  contactsVerifiedAt?: string;
+  twoFactorSecret?: string;
+}
+
+export interface KycVerificationSubmitPayload {
+  fullName: string;
+  dob: string;
+  country: string;
+  docType: KycDocumentType;
+  docNumber: string;
+  maskedDocNumber: string;
+}
+
+export interface ContactsVerificationSubmitPayload {
+  email: string;
+  phone: string;
+}
+
+export interface TwoFactorTogglePayload {
+  enabled: boolean;
+  secret: string;
 }
 
 interface ProfileViewProps {
@@ -70,8 +116,18 @@ interface ProfileViewProps {
   currencyConfigs?: Record<AccountCurrency, CurrencyConfig>;
   smartStatusUsdTarget?: number;
   brandName?: string;
+  traderId: string;
   onApplyCurrencySetup: (payload: CurrencyApplyPayload) => void;
   authUserEmail?: string | null;
+  authProviderHasPassword?: boolean;
+  authEmailVerified?: boolean;
+  onSendEmailVerification?: () => Promise<void>;
+  onReloadEmailVerification?: () => Promise<boolean>;
+  onSubmitKycVerification: (payload: KycVerificationSubmitPayload) => Promise<void>;
+  onSubmitContactsVerification: (payload: ContactsVerificationSubmitPayload) => Promise<void>;
+  onToggleTwoFactor: (payload: TwoFactorTogglePayload) => Promise<void>;
+  onUpdatePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  onSendPasswordReset?: () => Promise<void>;
   isAdmin?: boolean;
   isPendingOwnerVerification?: boolean;
   onOpenAdminPanel?: () => void;
@@ -103,7 +159,7 @@ type SubPage =
 const INITIAL_NOTIFICATIONS = [
   {
     id: 'n1',
-    title: 'Welcome to Altrix Terminal',
+    title: 'Welcome to Quttex Terminal',
     body: 'Your Level 6 trader profile and Demo BDT 10,000.00 balance are ready.',
     time: 'Just now',
     unread: true,
@@ -156,9 +212,19 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
   activeAccount,
   currencyConfigs,
   smartStatusUsdTarget = 100,
-  brandName = 'Altrix',
+  brandName = 'Quttex',
+  traderId: traderIdProp,
   onApplyCurrencySetup,
   authUserEmail = null,
+  authProviderHasPassword = true,
+  authEmailVerified = false,
+  onSendEmailVerification,
+  onReloadEmailVerification,
+  onSubmitKycVerification,
+  onSubmitContactsVerification,
+  onToggleTwoFactor,
+  onUpdatePassword,
+  onSendPasswordReset,
   isAdmin = false,
   isPendingOwnerVerification = false,
   onOpenAdminPanel,
@@ -173,33 +239,126 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
   const [notifications, setNotifications] = useState(INITIAL_NOTIFICATIONS);
   const [cubeReward, setCubeReward] = useState<{ title: string; desc: string } | null>(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const [showAvatarPicker, setShowAvatarPicker] = useState(false);
 
-  // Settings form feedback states
+  // Settings form feedback & submission states
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [verifyingBusy, setVerifyingBusy] = useState(false);
+
+  // Draft states for personal info (prevents per-keystroke Firestore writes)
+  const [draftDisplayName, setDraftDisplayName] = useState(settings.displayName);
+  const [draftFullName, setDraftFullName] = useState(settings.fullName);
+  const [draftCountry, setDraftCountry] = useState(settings.country);
+
+  // Draft & OTP states for contacts verification
+  const [draftEmail, setDraftEmail] = useState(settings.email);
+  const [draftPhone, setDraftPhone] = useState(settings.phone);
+  const [isEditingContacts, setIsEditingContacts] = useState(!settings.contactsVerified);
+  const [generatedContactOtp, setGeneratedContactOtp] = useState<string | null>(null);
+  const [contactOtpInput, setContactOtpInput] = useState('');
+  const [emailLinkBusy, setEmailLinkBusy] = useState(false);
+
+  // Draft states for KYC identity verification
+  const [kycDocType, setKycDocType] = useState<KycDocumentType>(settings.kycDocumentType ?? 'nid');
+  const [kycDocNumber, setKycDocNumber] = useState('');
+  const [kycFullName, setKycFullName] = useState(settings.fullName);
+  const [kycDob, setKycDob] = useState(settings.kycDob ?? '');
+  const [kycCountry, setKycCountry] = useState(settings.country || 'Bangladesh');
+  const [kycConfirmed, setKycConfirmed] = useState(false);
+
+  // 2FA TOTP states
+  const [pending2faSecret, setPending2faSecret] = useState<string>(
+    () => settings.twoFactorSecret || generateBase32Secret(20)
+  );
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [copiedSecret, setCopiedSecret] = useState(false);
+  const [otpInput, setOtpInput] = useState('');
+
+  // Password states
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [otpInput, setOtpInput] = useState('');
 
   const bannerTimerRef = useRef<number | null>(null);
   const copyIdTimerRef = useRef<number | null>(null);
   const copyRefTimerRef = useRef<number | null>(null);
+  const copySecretTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
       if (copyIdTimerRef.current) window.clearTimeout(copyIdTimerRef.current);
       if (copyRefTimerRef.current) window.clearTimeout(copyRefTimerRef.current);
+      if (copySecretTimerRef.current) window.clearTimeout(copySecretTimerRef.current);
     };
   }, []);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setDraftDisplayName(settings.displayName);
+    setDraftFullName(settings.fullName);
+    setDraftCountry(settings.country);
+    setDraftEmail(settings.email || authUserEmail || '');
+    setDraftPhone(settings.phone);
+    setIsEditingContacts(!settings.contactsVerified);
+    setKycFullName(settings.fullName);
+    setKycCountry(settings.country || 'Bangladesh');
+    if (settings.kycDob) setKycDob(settings.kycDob);
+    if (settings.kycDocumentType) setKycDocType(settings.kycDocumentType);
+    if (settings.twoFactorSecret) {
+      setPending2faSecret(settings.twoFactorSecret);
+    }
+  }, [
+    isOpen,
+    authUserEmail,
+    settings.displayName,
+    settings.fullName,
+    settings.country,
+    settings.email,
+    settings.phone,
+    settings.contactsVerified,
+    settings.kycDob,
+    settings.kycDocumentType,
+    settings.twoFactorSecret,
+  ]);
+
+  const cleanBrand = (brandName || 'Quttex').trim();
+  const traderId = (traderIdProp || '140403526').trim();
+  const active2faSecret = settings.twoFactorEnabled
+    ? settings.twoFactorSecret || pending2faSecret
+    : pending2faSecret;
+
+  const otpAuthUri = useMemo(
+    () => buildOtpAuthUri(active2faSecret, settings.email || authUserEmail || traderId, cleanBrand),
+    [active2faSecret, settings.email, authUserEmail, traderId, cleanBrand]
+  );
+
+  useEffect(() => {
+    if (!isOpen || subPage !== 'settings_2fa' || settings.twoFactorEnabled) return;
+    let cancelled = false;
+    QRCode.toDataURL(otpAuthUri, {
+      width: 176,
+      margin: 1,
+      color: { dark: '#0B0D12', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, subPage, settings.twoFactorEnabled, otpAuthUri]);
+
   if (!isOpen) return null;
 
-  const traderId = '140403526';
   const unreadCount = notifications.filter((n) => n.unread).length;
 
-  const closedTrades = trades.filter((t) => t.status !== 'open');
+  const liveRankTrades = trades.filter((t) => t.accountType === 'live');
+  const closedTrades = liveRankTrades.filter((t) => t.status !== 'open');
   const wonTrades = closedTrades.filter((t) => t.status === 'won');
   const bestTradeVal =
     wonTrades.length > 0 ? Math.max(...wonTrades.map((t) => t.profit)) : null;
@@ -207,7 +366,7 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
     closedTrades.length > 0
       ? closedTrades.reduce((acc, t) => acc + t.profit, 0)
       : null;
-  const totalTradesCount = trades.length > 0 ? trades.length : null;
+  const totalTradesCount = liveRankTrades.length > 0 ? liveRankTrades.length : null;
   const successRateVal =
     closedTrades.length > 0
       ? Math.round((wonTrades.length / closedTrades.length) * 100)
@@ -226,7 +385,7 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
     setFormError(null);
     setSavedBanner(msg);
     if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
-    bannerTimerRef.current = window.setTimeout(() => setSavedBanner(null), 2400);
+    bannerTimerRef.current = window.setTimeout(() => setSavedBanner(null), 2800);
   };
 
   const handleCopyId = async () => {
@@ -241,7 +400,7 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
   };
 
   const handleCopyReferral = async () => {
-    const link = `https://altrx.trade/ref/${traderId}`;
+    const link = `https://quttex.trade/ref/${traderId}`;
     try {
       await navigator.clipboard.writeText(link);
     } catch {
@@ -252,9 +411,21 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
     copyRefTimerRef.current = window.setTimeout(() => setCopiedRef(false), 1800);
   };
 
+  const handleCopySecret = async () => {
+    try {
+      await navigator.clipboard.writeText(active2faSecret);
+    } catch {
+      // ignore
+    }
+    setCopiedSecret(true);
+    if (copySecretTimerRef.current) window.clearTimeout(copySecretTimerRef.current);
+    copySecretTimerRef.current = window.setTimeout(() => setCopiedSecret(false), 1800);
+  };
+
   const handleClose = () => {
     setSubPage('main');
     setShowLogoutConfirm(false);
+    setShowAvatarPicker(false);
     setSavedBanner(null);
     setFormError(null);
     onClose();
@@ -371,12 +542,94 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
           {subPage === 'main' && (
             <div className="space-y-5">
               <div className="flex flex-col items-center text-center pt-1">
-                <div className="w-20 h-20 rounded-full overflow-hidden border-2 border-[#7E4CD4]/60 shadow-lg mb-3 bg-[#3B1F6E]">
-                  <TraderAvatarPortrait className="w-full h-full" />
+                <div className="relative mb-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowAvatarPicker((prev) => !prev)}
+                    aria-label="Choose profile avatar"
+                    className={`w-20 h-20 rounded-full overflow-hidden border-2 shadow-lg cursor-pointer transition-transform hover:scale-[1.03] ${
+                      showAvatarPicker
+                        ? 'border-[#00F028] ring-2 ring-[#00F028]/30'
+                        : 'border-[#7E4CD4]/70 hover:border-[#00F028]/70'
+                    } ${
+                      TRADER_AVATAR_OPTIONS.find((o) => o.id === settings.avatarId)?.bgClass ??
+                      'bg-[#3B1F6E]'
+                    }`}
+                  >
+                    <TraderAvatarPortrait
+                      className="w-full h-full"
+                      avatarId={settings.avatarId}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAvatarPicker((prev) => !prev)}
+                    aria-label="Change avatar"
+                    className="absolute -bottom-0.5 -right-0.5 w-7 h-7 rounded-full bg-[#00F028] hover:bg-[#00DC25] text-[#051207] border-2 border-[#121315] flex items-center justify-center shadow-md cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <h2 className="text-[22px] font-extrabold text-white tracking-tight">
-                  {settings.displayName || 'Altrix'}
-                </h2>
+
+                {showAvatarPicker && (
+                  <div className="w-full mb-3 p-3.5 rounded-2xl bg-[#1D1E22] border border-[#2B2E36] text-left space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-white">Select Profile Avatar</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowAvatarPicker(false)}
+                        className="text-[11px] font-semibold text-[#9CA3AF] hover:text-white cursor-pointer"
+                      >
+                        Done
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-4 gap-2.5">
+                      {TRADER_AVATAR_OPTIONS.map((opt) => {
+                        const selected = settings.avatarId === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              onUpdateSettings({ ...settings, avatarId: opt.id });
+                              showSaved(`Avatar changed to ${opt.label} & saved to your account`);
+                            }}
+                            className={`flex flex-col items-center gap-1 p-2 rounded-xl border transition-all cursor-pointer ${
+                              selected
+                                ? 'bg-[#14291A] border-[#00F028]'
+                                : 'bg-[#121315] border-[#262830] hover:border-[#3A3E4A]'
+                            }`}
+                          >
+                            <div className={`w-11 h-11 rounded-full overflow-hidden ${opt.bgClass}`}>
+                              <TraderAvatarPortrait className="w-full h-full" avatarId={opt.id} />
+                            </div>
+                            <span
+                              className={`text-[10.5px] font-semibold truncate w-full text-center ${
+                                selected ? 'text-[#00F028]' : 'text-[#D1D5DB]'
+                              }`}
+                            >
+                              {opt.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-center gap-1.5">
+                  <h2 className="text-[22px] font-extrabold text-white tracking-tight">
+                    {settings.displayName || cleanBrand}
+                  </h2>
+                  {settings.kycVerified && (
+                    <span
+                      title="Identity Verified"
+                      className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#14291A] border border-[#2AD365]/40 text-[#2AD365]"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={handleCopyId}
@@ -460,9 +713,14 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
               {/* RANKINGS */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between px-0.5">
-                  <span className="text-[11.5px] font-bold tracking-wider text-[#7C828E] uppercase">
-                    RANKINGS
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11.5px] font-bold tracking-wider text-[#7C828E] uppercase">
+                      RANKINGS
+                    </span>
+                    <span className="text-[10.5px] font-semibold text-[#5E6472]">
+                      Live Account
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setSubPage('rankings')}
@@ -922,7 +1180,7 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
                 ) : (
                   <div className="p-4 rounded-2xl bg-[#1D1E22] border border-[#FF5A65]/40 space-y-3">
                     <div className="text-sm font-bold text-white">
-                      Log out of {settings.displayName || 'Altrix'}?
+                      Log out of {settings.displayName || cleanBrand}?
                     </div>
                     <p className="text-xs text-[#8A8F9A]">
                       You can sign right back in anytime with your trader ID {traderId}.
@@ -986,39 +1244,76 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
                   <label className="text-xs text-[#8A8F9A] block mb-1">Display Name</label>
                   <input
                     type="text"
-                    value={settings.displayName}
-                    onChange={(e) =>
-                      onUpdateSettings({ ...settings, displayName: e.target.value })
-                    }
+                    maxLength={40}
+                    value={draftDisplayName}
+                    onChange={(e) => setDraftDisplayName(e.target.value)}
+                    placeholder="Trader display name"
                     className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
                   />
                 </div>
                 <div>
-                  <label className="text-xs text-[#8A8F9A] block mb-1">Full Legal Name</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs text-[#8A8F9A]">Full Legal Name</label>
+                    {settings.kycVerified && (
+                      <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#2AD365]">
+                        <Lock className="w-3 h-3" />
+                        KYC Locked
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="text"
-                    value={settings.fullName}
-                    onChange={(e) =>
-                      onUpdateSettings({ ...settings, fullName: e.target.value })
-                    }
-                    className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
+                    maxLength={80}
+                    disabled={settings.kycVerified}
+                    value={draftFullName}
+                    onChange={(e) => setDraftFullName(e.target.value)}
+                    placeholder="Full legal name"
+                    className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white disabled:opacity-65 disabled:cursor-not-allowed focus:outline-none focus:border-[#2AD365]"
                   />
                 </div>
                 <div>
-                  <label className="text-xs text-[#8A8F9A] block mb-1">Country / Region</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs text-[#8A8F9A]">Country / Region</label>
+                    {settings.kycVerified && (
+                      <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#2AD365]">
+                        <Lock className="w-3 h-3" />
+                        KYC Locked
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="text"
-                    value={settings.country}
-                    onChange={(e) =>
-                      onUpdateSettings({ ...settings, country: e.target.value })
-                    }
-                    className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
+                    maxLength={60}
+                    disabled={settings.kycVerified}
+                    value={draftCountry}
+                    onChange={(e) => setDraftCountry(e.target.value)}
+                    placeholder="Country of residence"
+                    className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white disabled:opacity-65 disabled:cursor-not-allowed focus:outline-none focus:border-[#2AD365]"
                   />
                 </div>
                 <button
                   type="button"
-                  onClick={() => showSaved('Personal information saved')}
-                  className="w-full h-10 rounded-xl bg-[#2AD365] text-[#07140B] font-bold text-xs cursor-pointer"
+                  onClick={() => {
+                    const cleanDisplay = draftDisplayName.trim().replace(/\s+/g, ' ');
+                    const cleanFull = draftFullName.trim().replace(/\s+/g, ' ');
+                    const cleanCountry = draftCountry.trim().replace(/\s+/g, ' ');
+                    if (cleanDisplay.length < 2) {
+                      setFormError('Display name must be at least 2 characters.');
+                      return;
+                    }
+                    if (!settings.kycVerified && cleanFull && cleanFull.length < 3) {
+                      setFormError('Full legal name must be at least 3 characters.');
+                      return;
+                    }
+                    onUpdateSettings({
+                      ...settings,
+                      displayName: cleanDisplay,
+                      fullName: settings.kycVerified ? settings.fullName : cleanFull,
+                      country: settings.kycVerified ? settings.country : cleanCountry,
+                    });
+                    showSaved('Personal information saved permanently to your account');
+                  }}
+                  className="w-full h-10 rounded-xl bg-[#2AD365] hover:bg-[#23BC59] text-[#07140B] font-bold text-xs cursor-pointer"
                 >
                   Save Changes
                 </button>
@@ -1028,74 +1323,479 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
 
           {subPage === 'settings_contacts' && (
             <div className="space-y-3 pt-2">
-              <div className="p-4 rounded-2xl bg-[#1D1E22] space-y-3">
-                <div>
-                  <label className="text-xs text-[#8A8F9A] block mb-1">Email Address</label>
-                  <input
-                    type="email"
-                    value={settings.email}
-                    onChange={(e) =>
-                      onUpdateSettings({ ...settings, email: e.target.value })
-                    }
-                    className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
-                  />
+              {settings.contactsVerified && !isEditingContacts ? (
+                <div className="p-4 rounded-2xl bg-[#1D1E22] border border-[#2AD365]/35 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-5 h-5 text-[#2AD365]" />
+                      <span className="text-sm font-bold text-white">Contacts Verified</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-lg bg-[#14291A] text-[#2AD365] text-[11px] font-bold">
+                      Verified
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl bg-[#121315] border border-[#272932] divide-y divide-[#20222A] text-xs">
+                    <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[#8A8F9A]">Email Address</span>
+                      <span className="font-semibold text-white truncate max-w-[220px]">
+                        {settings.email || authUserEmail || '—'}
+                      </span>
+                    </div>
+                    <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[#8A8F9A]">Phone Number</span>
+                      <span className="font-semibold text-white font-mono-num">
+                        {settings.phone || '—'}
+                      </span>
+                    </div>
+                    {settings.contactsVerifiedAt && (
+                      <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                        <span className="text-[#8A8F9A]">Verified Date</span>
+                        <span className="text-[#9CA3AF] font-mono-num">
+                          {new Date(settings.contactsVerifiedAt).toLocaleDateString()}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingContacts(true);
+                      setGeneratedContactOtp(null);
+                      setContactOtpInput('');
+                      setFormError(null);
+                    }}
+                    className="w-full h-9 rounded-xl bg-[#262932] hover:bg-[#313542] text-white font-semibold text-xs cursor-pointer"
+                  >
+                    Update &amp; Re-verify Contact Details
+                  </button>
                 </div>
-                <div>
-                  <label className="text-xs text-[#8A8F9A] block mb-1">Phone Number</label>
-                  <input
-                    type="tel"
-                    value={settings.phone}
-                    onChange={(e) =>
-                      onUpdateSettings({ ...settings, phone: e.target.value })
-                    }
-                    className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
-                  />
+              ) : (
+                <div className="p-4 rounded-2xl bg-[#1D1E22] space-y-3">
+                  <div>
+                    <label className="text-xs text-[#8A8F9A] block mb-1">Email Address</label>
+                    <input
+                      type="email"
+                      value={draftEmail}
+                      onChange={(e) => {
+                        setDraftEmail(e.target.value);
+                        if (generatedContactOtp) setGeneratedContactOtp(null);
+                      }}
+                      placeholder="name@example.com"
+                      className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-[#8A8F9A] block mb-1">
+                      Mobile Number (with country code)
+                    </label>
+                    <input
+                      type="tel"
+                      value={draftPhone}
+                      onChange={(e) => {
+                        setDraftPhone(e.target.value);
+                        if (generatedContactOtp) setGeneratedContactOtp(null);
+                      }}
+                      placeholder="+880 17XXXXXXXX"
+                      className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white font-mono-num focus:outline-none focus:border-[#2AD365]"
+                    />
+                  </div>
+
+                  {!generatedContactOtp ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = validateContactInputs(draftEmail, draftPhone);
+                        if (!res.valid) {
+                          setFormError(res.error || 'Invalid email or phone number.');
+                          return;
+                        }
+                        const otp = String(Math.floor(100000 + Math.random() * 900000));
+                        setFormError(null);
+                        setGeneratedContactOtp(otp);
+                        setContactOtpInput('');
+                      }}
+                      className="w-full h-10 rounded-xl bg-[#00F028] hover:bg-[#00DC25] text-[#051207] font-bold text-xs cursor-pointer"
+                    >
+                      Send Verification Code
+                    </button>
+                  ) : (
+                    <div className="space-y-3 pt-1">
+                      <div className="p-3 rounded-xl bg-[#132219] border border-[#2AD365]/35 space-y-1.5">
+                        <div className="flex items-center justify-between text-[11.5px]">
+                          <span className="font-semibold text-[#9BC9AA]">
+                            Verification Code Issued
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-[#0C1410] border border-[#2AD365]/40 font-mono-num font-extrabold text-[#00F028] tracking-widest">
+                            {generatedContactOtp}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#8A9B90]">
+                          Enter the 6-digit security code above to confirm ownership and save your contact details.
+                        </p>
+                      </div>
+
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={contactOtpInput}
+                        onChange={(e) =>
+                          setContactOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))
+                        }
+                        placeholder="Enter 6-digit verification code"
+                        className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm font-mono-num tracking-widest text-white focus:outline-none focus:border-[#2AD365]"
+                      />
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={verifyingBusy}
+                          onClick={() => {
+                            setGeneratedContactOtp(null);
+                            setContactOtpInput('');
+                          }}
+                          className="h-10 rounded-xl bg-[#262932] text-white font-semibold text-xs cursor-pointer"
+                        >
+                          Edit Details
+                        </button>
+                        <button
+                          type="button"
+                          disabled={verifyingBusy}
+                          onClick={async () => {
+                            const res = validateContactInputs(draftEmail, draftPhone);
+                            if (!res.valid) {
+                              setFormError(res.error || 'Invalid email or phone number.');
+                              return;
+                            }
+                            if (contactOtpInput.trim() !== generatedContactOtp) {
+                              setFormError('Verification code does not match. Check the 6-digit code above.');
+                              return;
+                            }
+                            setVerifyingBusy(true);
+                            setFormError(null);
+                            try {
+                              await onSubmitContactsVerification({
+                                email: res.normalizedEmail!,
+                                phone: res.normalizedPhone!,
+                              });
+                              setGeneratedContactOtp(null);
+                              setContactOtpInput('');
+                              setIsEditingContacts(false);
+                              showSaved('Email & Phone permanently verified on your account');
+                            } catch (err) {
+                              setFormError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Could not save verified contacts. Please try again.'
+                              );
+                            } finally {
+                              setVerifyingBusy(false);
+                            }
+                          }}
+                          className="h-10 rounded-xl bg-[#00F028] hover:bg-[#00DC25] disabled:opacity-60 text-[#051207] font-bold text-xs cursor-pointer"
+                        >
+                          {verifyingBusy ? 'Verifying...' : 'Verify Email & Phone'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!settings.email.includes('@') || settings.phone.trim().length < 6) {
-                      setFormError('Enter a valid email address and phone number.');
-                      return;
-                    }
-                    onUpdateSettings({ ...settings, contactsVerified: true });
-                    showSaved('Email & Phone verified successfully');
-                  }}
-                  className="w-full h-10 rounded-xl bg-[#00F028] text-[#051207] font-bold text-xs cursor-pointer"
-                >
-                  {settings.contactsVerified ? 'Update Verified Contacts' : 'Verify Contacts Now'}
-                </button>
-              </div>
+              )}
+
+              {authUserEmail && onSendEmailVerification && onReloadEmailVerification && (
+                <div className="p-3.5 rounded-2xl bg-[#1D1E22] border border-[#272932] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white">Account Email Confirmation</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold ${
+                        authEmailVerified
+                          ? 'bg-[#14291A] text-[#2AD365]'
+                          : 'bg-[#2C2111] text-[#F59E0B]'
+                      }`}
+                    >
+                      {authEmailVerified ? 'Confirmed' : 'Pending Inbox Link'}
+                    </span>
+                  </div>
+                  <p className="text-[11.5px] text-[#9CA3AF]">
+                    {authEmailVerified
+                      ? `Your login email (${authUserEmail}) is confirmed by Firebase Auth.`
+                      : `Confirm ${authUserEmail} via inbox link to unlock full cross-device recovery.`}
+                  </p>
+                  {!authEmailVerified && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={emailLinkBusy}
+                        onClick={async () => {
+                          setEmailLinkBusy(true);
+                          setFormError(null);
+                          try {
+                            await onSendEmailVerification();
+                            showSaved('Verification email sent — check your inbox or spam folder');
+                          } catch (err) {
+                            setFormError(
+                              err instanceof Error ? err.message : 'Failed to send verification link.'
+                            );
+                          } finally {
+                            setEmailLinkBusy(false);
+                          }
+                        }}
+                        className="h-9 rounded-xl bg-[#262932] hover:bg-[#313542] text-white text-xs font-semibold cursor-pointer"
+                      >
+                        {emailLinkBusy ? 'Sending...' : 'Send Email Link'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={emailLinkBusy}
+                        onClick={async () => {
+                          setEmailLinkBusy(true);
+                          setFormError(null);
+                          try {
+                            const ok = await onReloadEmailVerification();
+                            if (ok) {
+                              showSaved('Login email confirmed');
+                            } else {
+                              setFormError('Email not confirmed yet. Click the link sent to your inbox first.');
+                            }
+                          } finally {
+                            setEmailLinkBusy(false);
+                          }
+                        }}
+                        className="h-9 rounded-xl bg-[#14291A] border border-[#2AD365]/40 text-[#2AD365] text-xs font-bold cursor-pointer"
+                      >
+                        Refresh Status
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
           {subPage === 'settings_verification' && (
             <div className="space-y-3 pt-2">
-              <div className="p-4 rounded-2xl bg-[#1D1E22] space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-bold text-white">KYC Identity Status</span>
-                  <span
-                    className={`text-xs font-bold ${
-                      settings.kycVerified ? 'text-[#2AD365]' : 'text-[#F59E0B]'
-                    }`}
-                  >
-                    {settings.kycVerified ? 'Verified' : 'Pending'}
-                  </span>
+              {settings.kycVerified ? (
+                <div className="p-4 rounded-2xl bg-[#1D1E22] border border-[#2AD365]/40 space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-[#14291A] border border-[#2AD365]/40 flex items-center justify-center">
+                        <ShieldCheck className="w-5 h-5 text-[#2AD365]" />
+                      </div>
+                      <div>
+                        <div className="text-sm font-bold text-white">KYC Identity Verified</div>
+                        <div className="text-[11px] text-[#9BC9AA]">Permanent Account Certificate</div>
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-[#14291A] text-[#2AD365] text-[11px] font-extrabold">
+                      Verified
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl bg-[#121315] border border-[#272932] divide-y divide-[#20222A] text-xs">
+                    <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[#8A8F9A]">Legal Name</span>
+                      <span className="font-semibold text-white">
+                        {settings.fullName || settings.displayName}
+                      </span>
+                    </div>
+                    <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[#8A8F9A]">Citizenship / Country</span>
+                      <span className="font-semibold text-white">{settings.country || 'Verified'}</span>
+                    </div>
+                    <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[#8A8F9A]">Document Type</span>
+                      <span className="font-semibold text-white uppercase">
+                        {settings.kycDocumentType === 'passport'
+                          ? 'Passport'
+                          : settings.kycDocumentType === 'driving_license'
+                            ? 'Driving License'
+                            : 'National ID (NID)'}
+                      </span>
+                    </div>
+                    <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[#8A8F9A]">Document Number</span>
+                      <span className="font-mono-num font-bold text-[#2AD365]">
+                        {settings.kycDocumentMasked || '****VERIFIED'}
+                      </span>
+                    </div>
+                    {settings.kycDob && (
+                      <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                        <span className="text-[#8A8F9A]">Date of Birth</span>
+                        <span className="font-mono-num text-[#D1D5DB]">{settings.kycDob}</span>
+                      </div>
+                    )}
+                    {settings.kycVerifiedAt && (
+                      <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                        <span className="text-[#8A8F9A]">Verified On</span>
+                        <span className="font-mono-num text-[#9CA3AF]">
+                          {new Date(settings.kycVerifiedAt).toLocaleDateString()}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <p className="text-[11.5px] text-[#9CA3AF] leading-relaxed">
+                    Your identity verification is permanently saved to Trader ID {traderId} and remains active across all future updates. Higher withdrawal limits and {currency} priority settlement are enabled.
+                  </p>
                 </div>
-                <p className="text-xs text-[#9CA3AF] leading-relaxed">
-                  Identity verification lifts withdrawal limits and enables instant {currency} settlement.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateSettings({ ...settings, kycVerified: true });
-                    showSaved('Identity verification completed');
-                  }}
-                  className="w-full h-10 rounded-xl bg-[#2AD365] text-[#07140B] font-bold text-xs cursor-pointer"
-                >
-                  {settings.kycVerified ? 'Verification Active' : 'Complete Instant Verification'}
-                </button>
-              </div>
+              ) : (
+                <div className="p-4 rounded-2xl bg-[#1D1E22] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-bold text-white">Identity Verification (KYC)</span>
+                    <span className="px-2 py-0.5 rounded-lg bg-[#2C2111] text-[#F59E0B] text-[11px] font-bold">
+                      Required
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                    Submit your official government ID details once. Verified accounts keep their verified badge and withdrawal privileges permanently across all updates.
+                  </p>
+
+                  <div>
+                    <label className="text-xs text-[#8A8F9A] block mb-1.5">Document Type</label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'nid', label: 'NID' },
+                          { id: 'passport', label: 'Passport' },
+                          { id: 'driving_license', label: 'License' },
+                        ] as const
+                      ).map((docOpt) => (
+                        <button
+                          key={docOpt.id}
+                          type="button"
+                          onClick={() => setKycDocType(docOpt.id)}
+                          className={`h-9 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                            kycDocType === docOpt.id
+                              ? 'bg-[#14291A] border-[#00F028] text-[#00F028]'
+                              : 'bg-[#121315] border-[#2C2F37] text-[#9CA3AF] hover:text-white'
+                          }`}
+                        >
+                          {docOpt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-xs text-[#8A8F9A] block mb-1">
+                      {kycDocType === 'passport'
+                        ? 'Passport Number'
+                        : kycDocType === 'driving_license'
+                          ? 'Driving License Number'
+                          : 'National ID (NID) Number'}
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={24}
+                      value={kycDocNumber}
+                      onChange={(e) => setKycDocNumber(e.target.value)}
+                      placeholder={
+                        kycDocType === 'passport'
+                          ? 'e.g. A1234567'
+                          : kycDocType === 'driving_license'
+                            ? 'e.g. DL90481234'
+                            : '10, 13, or 17-digit NID number'
+                      }
+                      className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm font-mono-num text-white focus:outline-none focus:border-[#2AD365]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs text-[#8A8F9A] block mb-1">
+                      Full Legal Name (First &amp; Last Name)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={kycFullName}
+                      onChange={(e) => setKycFullName(e.target.value)}
+                      placeholder="Exact name on your ID"
+                      className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-xs text-[#8A8F9A] block mb-1">Date of Birth</label>
+                      <input
+                        type="date"
+                        value={kycDob}
+                        onChange={(e) => setKycDob(e.target.value)}
+                        className="w-full h-10 px-2.5 rounded-xl bg-[#121315] border border-[#2C2F37] text-xs font-mono-num text-white focus:outline-none focus:border-[#2AD365]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs text-[#8A8F9A] block mb-1">Country</label>
+                      <input
+                        type="text"
+                        maxLength={60}
+                        value={kycCountry}
+                        onChange={(e) => setKycCountry(e.target.value)}
+                        placeholder="Bangladesh"
+                        className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-[#121315] border border-[#262830] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={kycConfirmed}
+                      onChange={(e) => setKycConfirmed(e.target.checked)}
+                      className="mt-0.5 accent-[#00F028] w-4 h-4 shrink-0"
+                    />
+                    <span className="text-[11.5px] text-[#9CA3AF] leading-snug">
+                      I confirm that all information is accurate and belongs to me. Verified KYC details cannot be altered later.
+                    </span>
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={verifyingBusy}
+                    onClick={async () => {
+                      const res = validateKycSubmission({
+                        fullName: kycFullName,
+                        dob: kycDob,
+                        country: kycCountry,
+                        docType: kycDocType,
+                        docNumber: kycDocNumber,
+                        confirmed: kycConfirmed,
+                      });
+                      if (!res.valid) {
+                        setFormError(res.error || 'Please check your KYC details.');
+                        return;
+                      }
+                      setVerifyingBusy(true);
+                      setFormError(null);
+                      try {
+                        await onSubmitKycVerification({
+                          fullName: res.normalizedFullName!,
+                          dob: kycDob.trim(),
+                          country: res.normalizedCountry!,
+                          docType: kycDocType,
+                          docNumber: kycDocNumber.trim(),
+                          maskedDocNumber: res.maskedDocNumber!,
+                        });
+                        setKycDocNumber('');
+                        showSaved('Identity verified & permanently saved to your Quttex ID');
+                      } catch (err) {
+                        setFormError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Verification could not be saved. Please try again.'
+                        );
+                      } finally {
+                        setVerifyingBusy(false);
+                      }
+                    }}
+                    className="w-full h-10 rounded-xl bg-[#00F028] hover:bg-[#00DC25] disabled:opacity-60 text-[#051207] font-bold text-xs cursor-pointer"
+                  >
+                    {verifyingBusy ? 'Verifying & Saving...' : 'Submit & Verify Identity'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1103,43 +1803,134 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
             <div className="space-y-3 pt-2">
               <div className="p-4 rounded-2xl bg-[#1D1E22] space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-sm font-bold text-white">2FA Security</span>
+                  <div className="flex items-center gap-2">
+                    <QrCode className="w-4.5 h-4.5 text-[#00F028]" />
+                    <span className="text-sm font-bold text-white">Authenticator 2FA</span>
+                  </div>
                   <span
-                    className={`text-xs font-bold ${
-                      settings.twoFactorEnabled ? 'text-[#2AD365]' : 'text-[#F59E0B]'
+                    className={`px-2 py-0.5 rounded-lg text-[11px] font-bold ${
+                      settings.twoFactorEnabled
+                        ? 'bg-[#14291A] text-[#2AD365]'
+                        : 'bg-[#2C2111] text-[#F59E0B]'
                     }`}
                   >
                     {settings.twoFactorEnabled ? 'Enabled' : 'Not Set'}
                   </span>
                 </div>
-                <p className="text-xs text-[#9CA3AF]">
-                  Enter any 6-digit authenticator code to toggle 2FA protection on your account.
-                </p>
+
+                {!settings.twoFactorEnabled ? (
+                  <>
+                    <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                      Scan this QR code in Google Authenticator, Authy, or Microsoft Authenticator, then enter the live 6-digit code generated by your app.
+                    </p>
+
+                    {qrDataUrl && (
+                      <div className="flex justify-center py-1">
+                        <div className="p-2.5 rounded-2xl bg-white shadow-md">
+                          <img
+                            src={qrDataUrl}
+                            alt="2FA Authenticator QR Code"
+                            className="w-40 h-40 block"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="p-2.5 rounded-xl bg-[#121315] border border-[#2C2F37] flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] uppercase tracking-wider text-[#8A8F9A]">
+                          Manual Setup Key
+                        </div>
+                        <div className="text-xs font-mono-num font-bold text-white truncate">
+                          {active2faSecret}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCopySecret}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#262932] hover:bg-[#313542] text-[11px] font-semibold text-white shrink-0 cursor-pointer"
+                      >
+                        {copiedSecret ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+
+                    <a
+                      href={otpAuthUri}
+                      className="w-full h-9 rounded-xl bg-[#262932] hover:bg-[#313542] text-xs font-semibold text-[#D1D5DB] flex items-center justify-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open Authenticator App</span>
+                    </a>
+                  </>
+                ) : (
+                  <div className="p-3 rounded-xl bg-[#14291A] border border-[#2AD365]/35 space-y-1.5">
+                    <div className="text-xs font-bold text-[#2AD365]">
+                      2FA Protection Active
+                    </div>
+                    <p className="text-[11.5px] text-[#9BC9AA] leading-snug">
+                      Your Quttex account is protected with Time-based One-Time Password (TOTP). To disable 2FA, enter the current 6-digit code from your Authenticator app.
+                    </p>
+                  </div>
+                )}
+
                 <input
                   type="text"
+                  inputMode="numeric"
                   maxLength={6}
                   value={otpInput}
-                  onChange={(e) => setOtpInput(e.target.value)}
-                  placeholder="Enter 6-digit code (e.g. 482910)"
-                  className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm font-mono-num text-white focus:outline-none focus:border-[#2AD365]"
+                  onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="Enter 6-digit Authenticator code"
+                  className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm font-mono-num tracking-widest text-white focus:outline-none focus:border-[#2AD365]"
                 />
                 <button
                   type="button"
-                  onClick={() => {
-                    onUpdateSettings({
-                      ...settings,
-                      twoFactorEnabled: !settings.twoFactorEnabled,
-                    });
-                    setOtpInput('');
-                    showSaved(
-                      settings.twoFactorEnabled
-                        ? 'Two-factor authentication disabled'
-                        : 'Two-factor authentication enabled'
-                    );
+                  disabled={verifyingBusy}
+                  onClick={async () => {
+                    const cleanOtp = otpInput.replace(/\D/g, '');
+                    if (cleanOtp.length !== 6) {
+                      setFormError('Enter the 6-digit code shown in your Authenticator app.');
+                      return;
+                    }
+                    setVerifyingBusy(true);
+                    setFormError(null);
+                    try {
+                      const valid = await verifyTotpCode(active2faSecret, cleanOtp, 1);
+                      if (!valid) {
+                        setFormError(
+                          'Invalid 6-digit Authenticator code. Verify your setup key and ensure your device time is synced.'
+                        );
+                        return;
+                      }
+                      const nextEnabled = !settings.twoFactorEnabled;
+                      await onToggleTwoFactor({
+                        enabled: nextEnabled,
+                        secret: active2faSecret,
+                      });
+                      setOtpInput('');
+                      showSaved(
+                        nextEnabled
+                          ? 'Two-factor authentication verified & saved permanently'
+                          : 'Two-factor authentication disabled'
+                      );
+                    } catch (err) {
+                      setFormError(
+                        err instanceof Error ? err.message : 'Could not update 2FA settings.'
+                      );
+                    } finally {
+                      setVerifyingBusy(false);
+                    }
                   }}
-                  className="w-full h-10 rounded-xl bg-[#00F028] text-[#051207] font-bold text-xs cursor-pointer"
+                  className={`w-full h-10 rounded-xl font-bold text-xs cursor-pointer disabled:opacity-60 ${
+                    settings.twoFactorEnabled
+                      ? 'bg-[#FF5A65] text-[#0D0E11]'
+                      : 'bg-[#00F028] text-[#051207]'
+                  }`}
                 >
-                  {settings.twoFactorEnabled ? 'Disable 2FA' : 'Enable 2FA Protection'}
+                  {verifyingBusy
+                    ? 'Verifying Code...'
+                    : settings.twoFactorEnabled
+                      ? 'Verify & Disable 2FA'
+                      : 'Verify Code & Enable 2FA'}
                 </button>
               </div>
             </div>
@@ -1147,49 +1938,101 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
 
           {subPage === 'settings_password' && (
             <div className="space-y-3 pt-2">
-              <div className="p-4 rounded-2xl bg-[#1D1E22] space-y-3">
-                <input
-                  type="password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  placeholder="Current password"
-                  className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
-                />
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="New password"
-                  className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
-                />
-                <input
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Confirm new password"
-                  className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (newPassword.length < 6) {
-                      setFormError('New password must be at least 6 characters.');
-                      return;
-                    }
-                    if (newPassword !== confirmPassword) {
-                      setFormError('New password and confirmation do not match.');
-                      return;
-                    }
-                    setCurrentPassword('');
-                    setNewPassword('');
-                    setConfirmPassword('');
-                    showSaved('Account password updated');
-                  }}
-                  className="w-full h-10 rounded-xl bg-[#2AD365] text-[#07140B] font-bold text-xs cursor-pointer"
-                >
-                  Update Password
-                </button>
-              </div>
+              {!authProviderHasPassword ? (
+                <div className="p-4 rounded-2xl bg-[#1D1E22] space-y-3">
+                  <div className="text-sm font-bold text-white">Google Sign-In Account</div>
+                  <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                    Your account is authenticated via Google ({authUserEmail || settings.email}). Password management is handled by Google Security, or you can request a password setup link to your email.
+                  </p>
+                  {onSendPasswordReset && (
+                    <button
+                      type="button"
+                      disabled={verifyingBusy}
+                      onClick={async () => {
+                        setVerifyingBusy(true);
+                        setFormError(null);
+                        try {
+                          await onSendPasswordReset();
+                          showSaved('Password setup / reset email sent to your inbox');
+                        } catch (err) {
+                          setFormError(
+                            err instanceof Error ? err.message : 'Could not send reset email.'
+                          );
+                        } finally {
+                          setVerifyingBusy(false);
+                        }
+                      }}
+                      className="w-full h-10 rounded-xl bg-[#262932] hover:bg-[#313542] text-white font-bold text-xs cursor-pointer"
+                    >
+                      {verifyingBusy ? 'Sending...' : 'Send Password Setup Email'}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="p-4 rounded-2xl bg-[#1D1E22] space-y-3">
+                  <input
+                    type="password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Current password"
+                    className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
+                  />
+                  <input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="New password (min 6 characters)"
+                    className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
+                  />
+                  <input
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Confirm new password"
+                    className="w-full h-10 px-3 rounded-xl bg-[#121315] border border-[#2C2F37] text-sm text-white focus:outline-none focus:border-[#2AD365]"
+                  />
+                  <button
+                    type="button"
+                    disabled={verifyingBusy}
+                    onClick={async () => {
+                      if (!currentPassword.trim()) {
+                        setFormError('Enter your current password.');
+                        return;
+                      }
+                      if (newPassword.length < 6) {
+                        setFormError('New password must be at least 6 characters.');
+                        return;
+                      }
+                      if (newPassword !== confirmPassword) {
+                        setFormError('New password and confirmation do not match.');
+                        return;
+                      }
+                      if (newPassword === currentPassword) {
+                        setFormError('New password must be different from your current password.');
+                        return;
+                      }
+                      setVerifyingBusy(true);
+                      setFormError(null);
+                      try {
+                        await onUpdatePassword(currentPassword, newPassword);
+                        setCurrentPassword('');
+                        setNewPassword('');
+                        setConfirmPassword('');
+                        showSaved('Account password updated securely');
+                      } catch (err) {
+                        setFormError(
+                          err instanceof Error ? err.message : 'Could not update password.'
+                        );
+                      } finally {
+                        setVerifyingBusy(false);
+                      }
+                    }}
+                    className="w-full h-10 rounded-xl bg-[#2AD365] hover:bg-[#23BC59] disabled:opacity-60 text-[#07140B] font-bold text-xs cursor-pointer"
+                  >
+                    {verifyingBusy ? 'Updating...' : 'Update Password'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1480,62 +2323,148 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
             </div>
           )}
 
-          {subPage === 'rankings' && (
-            <div className="space-y-3 pt-2">
-              <div className="p-4 rounded-2xl bg-[#1D1E22] flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <Trophy className="w-6 h-6 text-[#F59E0B]" />
-                  <div>
-                    <div className="text-sm font-bold text-white">Your Performance</div>
-                    <div className="text-xs text-[#8A8F9A]">
-                      {closedTrades.length} settled trades this session
-                    </div>
-                  </div>
-                </div>
-                <span className="text-base font-bold font-mono-num text-[#2AD365]">
-                  {successRateVal !== null ? `${successRateVal}%` : '—'}
-                </span>
-              </div>
+          {subPage === 'rankings' && (() => {
+            const leaderboardPeers = [
+              {
+                id: 'p1',
+                name: 'Tariq_FX',
+                profitVal: convertBdtToCurrency(142800, activeCcyCfg, bdtRate),
+                win: '78%',
+              },
+              {
+                id: 'p2',
+                name: 'NadiaTrades',
+                profitVal: convertBdtToCurrency(98450, activeCcyCfg, bdtRate),
+                win: '74%',
+              },
+              {
+                id: 'p3',
+                name: 'Arif_Scalper',
+                profitVal: convertBdtToCurrency(67120, activeCcyCfg, bdtRate),
+                win: '71%',
+              },
+            ];
 
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-bold text-[#7C828E] uppercase px-1">
-                  Weekly Top Traders (BDT)
-                </div>
-                {[
-                  { rank: 1, name: 'Tariq_FX', profit: '+BDT 142,800', win: '78%' },
-                  { rank: 2, name: 'NadiaTrades', profit: '+BDT 98,450', win: '74%' },
-                  { rank: 3, name: 'Arif_Scalper', profit: '+BDT 67,120', win: '71%' },
-                  {
-                    rank: 4,
-                    name: `${settings.displayName || 'Altrix'} (You)`,
-                    profit:
-                      totalNetProfit !== null
-                        ? `${totalNetProfit >= 0 ? '+' : '-'}BDT ${Math.abs(
-                            totalNetProfit
-                          ).toFixed(2)}`
-                        : '—',
-                    win: successRateVal !== null ? `${successRateVal}%` : '—',
-                  },
-                ].map((row) => (
-                  <div
-                    key={row.rank}
-                    className="p-3 rounded-xl bg-[#1D1E22] flex items-center justify-between text-xs"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className="w-5 text-center font-mono-num font-bold text-[#9CA3AF]">
-                        #{row.rank}
-                      </span>
-                      <span className="font-semibold text-white">{row.name}</span>
-                    </div>
-                    <div className="text-right font-mono-num">
-                      <div className="font-bold text-[#2AD365]">{row.profit}</div>
-                      <div className="text-[10.5px] text-[#8A8F9A]">Win: {row.win}</div>
+            const formatBoardProfit = (val: number) =>
+              `${val >= 0 ? '+' : '-'}${currency} ${Math.abs(val).toLocaleString('en-US', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}`;
+
+            const rankedRows =
+              totalNetProfit !== null
+                ? [
+                    ...leaderboardPeers.map((p) => ({
+                      ...p,
+                      isYou: false,
+                    })),
+                    {
+                      id: 'you',
+                      name: `${settings.displayName || cleanBrand} (You)`,
+                      profitVal: totalNetProfit,
+                      win: successRateVal !== null ? `${successRateVal}%` : '—',
+                      isYou: true,
+                    },
+                  ]
+                    .sort((a, b) => b.profitVal - a.profitVal)
+                    .map((row, idx) => ({
+                      ...row,
+                      rankLabel: `#${idx + 1}`,
+                      profitText: formatBoardProfit(row.profitVal),
+                      hasValue: true,
+                    }))
+                : [
+                    ...leaderboardPeers.map((p, idx) => ({
+                      ...p,
+                      isYou: false,
+                      rankLabel: `#${idx + 1}`,
+                      profitText: formatBoardProfit(p.profitVal),
+                      hasValue: true,
+                    })),
+                    {
+                      id: 'you',
+                      name: `${settings.displayName || cleanBrand} (You)`,
+                      profitVal: 0,
+                      win: '—',
+                      isYou: true,
+                      rankLabel: '—',
+                      profitText: '—',
+                      hasValue: false,
+                    },
+                  ];
+
+            return (
+              <div className="space-y-3 pt-2">
+                <div className="p-4 rounded-2xl bg-[#1D1E22] flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <Trophy className="w-6 h-6 text-[#F59E0B] shrink-0" />
+                    <div>
+                      <div className="text-sm font-bold text-white">Your Live Performance</div>
+                      <div className="text-xs text-[#8A8F9A]">
+                        {closedTrades.length > 0
+                          ? `${closedTrades.length} settled live ${
+                              closedTrades.length === 1 ? 'trade' : 'trades'
+                            }`
+                          : 'Trade with Live balance to unlock rankings'}
+                      </div>
                     </div>
                   </div>
-                ))}
+                  <span
+                    className={`text-base font-bold font-mono-num ${
+                      successRateVal !== null ? 'text-[#2AD365]' : 'text-[#7C828E]'
+                    }`}
+                  >
+                    {successRateVal !== null ? `${successRateVal}%` : '—'}
+                  </span>
+                </div>
+
+                {closedTrades.length === 0 && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-[#181A20] border border-[#272A33] text-[11.5px] text-[#9CA3AF]">
+                    Demo balance trades are excluded from Rankings. Switch to your Live {currency} Account to compete on the leaderboard.
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-[#7C828E] uppercase px-1">
+                    Weekly Top Traders ({currency})
+                  </div>
+                  {rankedRows.map((row) => (
+                    <div
+                      key={row.id}
+                      className={`p-3 rounded-xl flex items-center justify-between text-xs ${
+                        row.isYou
+                          ? row.hasValue
+                            ? 'bg-[#18221D] border border-[#2AD365]/35'
+                            : 'bg-[#1A1C21] border border-[#2C2F38]'
+                          : 'bg-[#1D1E22]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-6 text-center font-mono-num font-bold text-[#9CA3AF] shrink-0">
+                          {row.rankLabel}
+                        </span>
+                        <span className="font-semibold text-white truncate">{row.name}</span>
+                      </div>
+                      <div className="text-right font-mono-num shrink-0">
+                        <div
+                          className={`font-bold ${
+                            !row.hasValue
+                              ? 'text-[#7C828E]'
+                              : row.profitVal >= 0
+                                ? 'text-[#2AD365]'
+                                : 'text-[#FF5A65]'
+                          }`}
+                        >
+                          {row.profitText}
+                        </div>
+                        <div className="text-[10.5px] text-[#8A8F9A]">Win: {row.win}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {subPage === 'cubes' && (
             <div className="space-y-4 pt-4 text-center">
@@ -1590,7 +2519,7 @@ const ProfileViewInner: React.FC<ProfileViewProps> = ({
                 <div className="text-[11px] font-semibold text-[#8A8F9A]">Your Referral Link</div>
                 <div className="flex items-center gap-2">
                   <div className="flex-1 bg-[#121315] border border-[#2C2E35] rounded-xl px-3 py-2 text-xs font-mono-num text-[#D1D5DB] truncate">
-                    https://altrx.trade/ref/{traderId}
+                    https://quttex.trade/ref/{traderId}
                   </div>
                   <button
                     type="button"

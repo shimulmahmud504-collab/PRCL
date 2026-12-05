@@ -163,9 +163,25 @@ export interface PlatformConfig {
   supportNote: string;
 }
 
+export type TraderAvatarId =
+  | 'neon_hoodie'
+  | 'gold_bull'
+  | 'cyber_wolf'
+  | 'emerald_ninja'
+  | 'crimson_bear'
+  | 'obsidian_bot'
+  | 'royal_falcon'
+  | 'titanium_astro';
+
+export type KycDocumentType = 'nid' | 'passport' | 'driving_license';
+
+export type AppLanguage = 'English' | 'বাংলা' | 'हिन्दी' | 'Español';
+
 export interface FirestoreUserAccount {
   uid: string;
   displayName: string;
+  avatarId?: TraderAvatarId;
+  traderId?: string;
   currency: AccountCurrency;
   activeAccount: AccountType;
   demoBalance: number;
@@ -174,6 +190,14 @@ export interface FirestoreUserAccount {
   riskFreeShields: number;
   boostCubesCount: number;
   kycVerified: boolean;
+  contactsVerified?: boolean;
+  twoFactorEnabled?: boolean;
+  language?: AppLanguage;
+  soundEnabled?: boolean;
+  showGrid?: boolean;
+  oneClickTrade?: boolean;
+  tradeNotifications?: boolean;
+  newsNotifications?: boolean;
   status: 'active' | 'suspended';
   tradeControlMode: TradeControlMode;
   chartBgTheme?: ChartBgThemeId;

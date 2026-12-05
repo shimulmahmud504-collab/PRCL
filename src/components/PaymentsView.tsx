@@ -579,7 +579,7 @@ const PaymentsViewContent: React.FC<PaymentsViewProps> = ({
   paymentMethods,
   promoCodes,
   smartStatusUsdTarget = 100,
-  brandName = 'Altrix',
+  brandName = 'Quttex',
   onSwitchAccount,
   demoBalance,
   liveBalance,

@@ -1,4 +1,4 @@
-# ApexTrade — Binary & Fixed-Time Trading Platform
+# Quttex — Binary & Fixed-Time Trading Platform
 
 Full-stack TypeScript trading terminal built with React 19, Vite, Tailwind CSS, Express, and Firebase (Authentication + Cloud Firestore).
 
