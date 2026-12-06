@@ -71,7 +71,7 @@ function getLatestSourceMtimeMs(dirPath: string): number {
   return latest;
 }
 
-function shouldServeBuiltDist(distPath: string): boolean {
+function shouldServeBuiltDist(distPath: string, rootDir: string): boolean {
   if (process.env.FORCE_VITE_DEV === 'true') return false;
   const distIndexPath = path.join(distPath, 'index.html');
   const hasDist = fs.existsSync(distIndexPath);
@@ -87,9 +87,9 @@ function shouldServeBuiltDist(distPath: string): boolean {
 
   if (!hasDist) return false;
   const distMtimeMs = fs.statSync(distIndexPath).mtimeMs;
-  const rootIndexPath = path.resolve(__dirname, 'index.html');
+  const rootIndexPath = path.resolve(rootDir, 'index.html');
   const rootIndexMtimeMs = fs.existsSync(rootIndexPath) ? fs.statSync(rootIndexPath).mtimeMs : 0;
-  const srcLatestMtimeMs = getLatestSourceMtimeMs(path.resolve(__dirname, 'src'));
+  const srcLatestMtimeMs = getLatestSourceMtimeMs(path.resolve(rootDir, 'src'));
 
   return distMtimeMs >= Math.max(rootIndexMtimeMs, srcLatestMtimeMs);
 }
@@ -161,8 +161,10 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '256kb' }));
 
-  const distPath = path.resolve(__dirname, 'dist');
-  if (!shouldServeBuiltDist(distPath) && process.env.FORCE_VITE_DEV !== 'true') {
+  const isRunningInsideDist = path.basename(__dirname) === 'dist';
+  const rootDir = isRunningInsideDist ? path.resolve(__dirname, '..') : __dirname;
+  const distPath = isRunningInsideDist ? __dirname : path.resolve(__dirname, 'dist');
+  if (!shouldServeBuiltDist(distPath, rootDir) && process.env.FORCE_VITE_DEV !== 'true') {
     const prevNodeEnv = process.env.NODE_ENV;
     try {
       const { build } = await import('vite');
@@ -180,7 +182,7 @@ async function startServer() {
     }
   }
 
-  const serveDist = shouldServeBuiltDist(distPath);
+  const serveDist = shouldServeBuiltDist(distPath, rootDir);
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -272,7 +274,7 @@ async function startServer() {
       const mc = body.marketContext;
       systemInstruction +=
         `\n\nLive Terminal Context (current screen state): ` +
-        `Asset=${mc.assetName ?? 'Gold OTC'}, Mode=${mc.mode ?? 'Fixed Time'}, ` +
+        `Asset=${mc.assetName ?? 'EUR/USD'}, Mode=${mc.mode ?? 'Fixed Time'}, ` +
         `CurrentPrice=${mc.price ?? 'N/A'}, Payout=${mc.payout ?? 95}%, ` +
         `Timeframe=${mc.timeframe ?? '1m'}, RecentTrend=${mc.recentTrend ?? 'Mixed'}, ` +
         `OrderAmount=BDT ${mc.amount ?? 120}, Duration=${mc.duration ?? '5s'}, ` +
@@ -367,8 +369,10 @@ async function startServer() {
           const normalized = filePath.replace(/\\/g, '/');
           if (normalized.endsWith('/index.html')) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-          } else if (normalized.includes('/assets/index-') || /\/assets\/.*-[a-zA-Z0-9_-]{8,}\./.test(normalized)) {
+          } else if (/\/assets\/(?:index|vendor-[a-z0-9-]+)-[a-zA-Z0-9_-]{6,}\.(?:js|css)$/i.test(normalized)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
           }
         },
       })

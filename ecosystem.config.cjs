@@ -2,8 +2,7 @@ module.exports = {
   apps: [
     {
       name: 'quttex-web',
-      script: 'server.ts',
-      interpreter: 'node',
+      script: 'dist/server.mjs',
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,

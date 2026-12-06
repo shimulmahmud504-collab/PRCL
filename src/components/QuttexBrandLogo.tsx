@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 
-export const QUTTEX_LOGO_URL =
-  '/assets/aistudio/ff104038-e7a6-41e0-9549-035d02a52ecd_9b6a815f.png';
+export const QUTTEX_LOGO_URL = '/assets/quttex-emblem-v3.png';
 
 interface QuttexBrandLogoProps {
   sizeClass?: string;
@@ -22,22 +21,30 @@ export const QuttexBrandLogo: React.FC<QuttexBrandLogoProps> = ({
 
   return (
     <span
-      className={`relative inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 bg-[#050608] ring-1 ring-white/15 shadow-[0_6px_18px_rgba(0,0,0,0.45)] select-none ${sizeClass} ${className}`}
+      className={`relative inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 bg-black ring-1 ring-white/10 shadow-[0_6px_18px_rgba(0,0,0,0.45)] select-none ${sizeClass} ${className}`}
     >
       {failed ? (
-        <svg viewBox="0 0 40 40" className="w-[64%] h-[64%]" aria-hidden="true">
+        <svg viewBox="0 0 40 40" className="w-[72%] h-[72%]" aria-hidden="true">
           <circle
-            cx="18"
+            cx="20"
             cy="20"
-            r="10"
+            r="17"
             fill="none"
-            stroke="#E5E7EB"
-            strokeWidth="3.2"
+            stroke="#D1D5DB"
+            strokeWidth="1.5"
+          />
+          <circle
+            cx="17"
+            cy="19"
+            r="8.5"
+            fill="none"
+            stroke="#F3F4F6"
+            strokeWidth="3"
           />
           <path
-            d="M21 21 L30 30 M24 18 L31 11"
-            stroke="#E5E7EB"
-            strokeWidth="3"
+            d="M19 19 L28 28 M21 17 L29 9"
+            stroke="#F3F4F6"
+            strokeWidth="2.8"
             strokeLinecap="round"
           />
         </svg>
@@ -50,7 +57,7 @@ export const QuttexBrandLogo: React.FC<QuttexBrandLogoProps> = ({
           fetchPriority={priority ? 'high' : 'auto'}
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
-          className="w-full h-full object-cover scale-[1.03]"
+          className="w-full h-full object-contain scale-100"
         />
       )}
 

@@ -281,6 +281,9 @@ export function formatFirebaseAuthError(err: unknown): string {
   if (code === 'auth/network-request-failed' || raw.includes('network-request-failed')) {
     return 'Network connection error. Check your internet and try again.';
   }
+  if (code === 'auth/unauthorized-domain' || raw.includes('unauthorized-domain')) {
+    return 'This domain is not yet authorized for Google Sign-In in Firebase Console (Authentication → Settings → Authorized domains). You can still sign in with Email & Password or add this domain.';
+  }
   return raw || 'Authentication request could not be completed.';
 }
 

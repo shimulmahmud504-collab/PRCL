@@ -40,7 +40,6 @@ import {
   Save,
   Search,
   Settings2,
-  ShieldCheck,
   Sliders,
   Ticket,
   Trash2,

@@ -41,6 +41,7 @@ export default defineConfig(({command}) => {
       minify: 'oxc',
       cssMinify: true,
       target: 'es2020',
+      chunkSizeWarningLimit: 1000,
       rolldownOptions: {
         output: {
           comments: false,

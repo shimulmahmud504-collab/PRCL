@@ -31,14 +31,14 @@ import {
 
 export type PortalViewMode = 'landing' | 'login' | 'register' | 'terminal';
 
-const MOBILE_IMG = '/src/assets/images/mobile_trading_mockup_1796148477668.jpg';
-const VAULT_IMG = '/src/assets/images/global_liquidity_vault_1796148478171.jpg';
+const MOBILE_IMG = '/assets/quttex-showcase-mobile-v3.jpg';
+const VAULT_IMG = '/assets/quttex-showcase-vault-v3.jpg';
 const ANALYTICS_IMG = '/src/assets/images/quttex_analytics_indicators_1796411591283.jpg';
-const PAYOUTS_IMG = '/src/assets/images/quttex_instant_payouts_1796411591405.jpg';
+const PAYOUTS_IMG = '/assets/quttex-showcase-payouts-v3.jpg';
 const SHIELD_IMG = '/src/assets/images/quttex_risk_shield_1796411591091.jpg';
 const DESK_IMG = '/src/assets/images/quttex_ai_desk_1796411592623.jpg';
 const LIQUIDITY_IMG = '/src/assets/images/quttex_global_liquidity_1796411592200.jpg';
-const VIP_IMG = '/src/assets/images/quttex_vip_tiers_1796411592526.jpg';
+const VIP_IMG = '/assets/quttex-showcase-vip-v3.jpg';
 
 function GoogleGIcon() {
   return (
@@ -224,7 +224,7 @@ const QuttexHeroWorkstation: React.FC<QuttexHeroWorkstationProps> = ({
       {/* Exact Workstation & Mobile App Image from Screenshot, blended seamlessly into #141518 */}
       <div className="relative overflow-hidden rounded-2xl">
         <ResilientMediaImage
-          src="/assets/quttex-hero-workstation.png"
+          src="/assets/quttex-hero-workstation-v3.png"
           alt={`${brandName} desktop trading terminal and mobile app`}
           fallbackTitle={`${brandName} Trading Workstation`}
           priority
@@ -391,7 +391,7 @@ const LandingViewInner: React.FC<LandingViewProps> = ({
             }}
             className="inline-flex items-center gap-2.5 text-[18px] sm:text-xl font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF7700] rounded-xl"
           >
-            <QuttexBrandLogo sizeClass="w-8 h-8" alt={`${cleanBrand} Logo`} priority />
+            <QuttexBrandLogo sizeClass="w-9 h-9 sm:w-10 sm:h-10" alt={`${cleanBrand} Logo`} priority />
             <span className="lowercase first-letter:uppercase">{cleanBrand}</span>
           </a>
 
@@ -588,7 +588,7 @@ const LandingViewInner: React.FC<LandingViewProps> = ({
             >
               <div className="relative overflow-hidden rounded-2xl">
                 <ResilientMediaImage
-                  src="/assets/quttex-hero-traders.png"
+                  src="/assets/quttex-hero-traders-v3.png"
                   alt={`${cleanBrand} traders using desktop and mobile trading workspace`}
                   fallbackTitle={`${cleanBrand} Global Workspace`}
                   priority
@@ -981,6 +981,9 @@ const LandingViewInner: React.FC<LandingViewProps> = ({
                   {/* Seamless multi-edge dark layout blend */}
                   <div className="absolute inset-0 bg-gradient-to-t from-[#1D1E22] via-[#1D1E22]/55 to-[#1D1E22]/15 pointer-events-none" />
                   <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_38%,transparent_28%,rgba(20,21,24,0.72)_100%)] pointer-events-none" />
+                  <div className="absolute top-3.5 left-3.5 z-10 pointer-events-none">
+                    <QuttexBrandLogo sizeClass="w-6 h-6" alt={`${cleanBrand} Emblem`} />
+                  </div>
                   <div className="relative z-10 p-5 sm:p-6 flex items-end justify-between gap-3">
                     <div className="space-y-1">
                       <div className="text-xs font-semibold text-[#FF841A]">
@@ -1019,6 +1022,9 @@ const LandingViewInner: React.FC<LandingViewProps> = ({
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#1D1E22] via-[#1D1E22]/55 to-[#1D1E22]/15 pointer-events-none" />
                   <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_38%,transparent_28%,rgba(20,21,24,0.72)_100%)] pointer-events-none" />
+                  <div className="absolute top-3.5 left-3.5 z-10 pointer-events-none">
+                    <QuttexBrandLogo sizeClass="w-6 h-6" alt={`${cleanBrand} Emblem`} />
+                  </div>
                   <div className="relative z-10 p-5 sm:p-6 flex items-end justify-between gap-3">
                     <div className="space-y-1">
                       <div className="text-xs font-semibold text-[#38D86A]">
@@ -1092,6 +1098,9 @@ const LandingViewInner: React.FC<LandingViewProps> = ({
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-[#1D1E22] via-[#1D1E22]/50 to-[#1D1E22]/15 pointer-events-none" />
                     <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_38%,transparent_28%,rgba(20,21,24,0.7)_100%)] pointer-events-none" />
+                    <div className="absolute top-3 left-3 z-10 pointer-events-none">
+                      <QuttexBrandLogo sizeClass="w-6 h-6" alt={`${cleanBrand} Emblem`} />
+                    </div>
                     <div className="relative z-10 p-4 flex items-end justify-between gap-2">
                       <div>
                         <div className="text-sm font-bold text-white">{card.title}</div>
@@ -1131,6 +1140,9 @@ const LandingViewInner: React.FC<LandingViewProps> = ({
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#1D1E22] via-[#1D1E22]/55 to-[#1D1E22]/15 pointer-events-none" />
                   <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_38%,transparent_28%,rgba(20,21,24,0.72)_100%)] pointer-events-none" />
+                  <div className="absolute top-3.5 left-3.5 z-10 pointer-events-none">
+                    <QuttexBrandLogo sizeClass="w-6 h-6" alt={`${cleanBrand} Emblem`} />
+                  </div>
                   <div className="relative z-10 p-5 flex items-end justify-between gap-3">
                     <div>
                       <div className="text-xs font-semibold text-[#E5A14B]">
@@ -1164,6 +1176,9 @@ const LandingViewInner: React.FC<LandingViewProps> = ({
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#1D1E22] via-[#1D1E22]/55 to-[#1D1E22]/15 pointer-events-none" />
                   <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_38%,transparent_28%,rgba(20,21,24,0.72)_100%)] pointer-events-none" />
+                  <div className="absolute top-3.5 left-3.5 z-10 pointer-events-none">
+                    <QuttexBrandLogo sizeClass="w-6 h-6" alt={`${cleanBrand} Emblem`} />
+                  </div>
                   <div className="relative z-10 p-5 flex items-end justify-between gap-3">
                     <div>
                       <div className="text-xs font-semibold text-[#38D86A]">
@@ -1260,7 +1275,7 @@ const LandingViewInner: React.FC<LandingViewProps> = ({
           <footer className="border-t border-[#22252D] pt-10 pb-10 space-y-7">
             {/* Official Circular Brand Medallion */}
             <div className="flex flex-col items-center justify-center">
-              <QuttexBrandLogo sizeClass="w-13 h-13" alt={`${cleanBrand} Emblem`} />
+              <QuttexBrandLogo sizeClass="w-16 h-16" alt={`${cleanBrand} Emblem`} />
             </div>
 
             {/* Top 6 Navigation / Platform Links (3 balanced centered rows) */}
@@ -1927,7 +1942,7 @@ const LandingViewInner: React.FC<LandingViewProps> = ({
                             <ellipse cx="21.8" cy="20.4" rx="1.6" ry="2.3" transform="rotate(-14 21.8 20.4)" fill="#E5A14B" />
                           </svg>
                         ) : currentDoc.badgeKind === 'brand' ? (
-                          <QuttexBrandLogo sizeClass="w-7 h-7" alt={`${cleanBrand} badge`} />
+                          <QuttexBrandLogo sizeClass="w-8 h-8" alt={`${cleanBrand} badge`} />
                         ) : (
                           <ShieldCheck className="w-5 h-5" />
                         )}
@@ -2382,7 +2397,7 @@ const AuthScreenViewInner: React.FC<AuthScreenViewProps> = ({
       {!isPhoneFrame && (
         <div className="hidden lg:flex items-center justify-between px-8 pt-4 pb-1 max-w-[1120px] w-full mx-auto">
           <div className="inline-flex items-center gap-2.5 text-sm font-extrabold text-white/90">
-            <QuttexBrandLogo sizeClass="w-7 h-7" alt={`${cleanBrand} Logo`} priority />
+            <QuttexBrandLogo sizeClass="w-8 h-8" alt={`${cleanBrand} Logo`} priority />
             <span>{cleanBrand}</span>
           </div>
 
@@ -2430,7 +2445,7 @@ const AuthScreenViewInner: React.FC<AuthScreenViewProps> = ({
               : 'max-w-[440px] min-h-full sm:min-h-0 sm:rounded-[28px] sm:border sm:border-[#2C2A27] sm:shadow-[0_32px_90px_rgba(0,0,0,0.85)] px-5 sm:px-7 pt-5 sm:pt-7 pb-8'
           }`}
         >
-          {/* Top Navigation Row: Orange "<- Go back" + Rounded-Square [X] */}
+          {/* Top Navigation Row: Orange "<- Go back" + Official Brand Emblem + Rounded-Square [X] */}
           <div className="flex items-center justify-between gap-3">
             <button
               type="button"
@@ -2440,6 +2455,11 @@ const AuthScreenViewInner: React.FC<AuthScreenViewProps> = ({
               <ArrowLeft className="w-4 h-4 stroke-[2.25]" />
               <span>Go back</span>
             </button>
+
+            <div className="inline-flex items-center gap-2">
+              <QuttexBrandLogo sizeClass="w-7 h-7" alt={`${cleanBrand} Emblem`} priority />
+              <span className="text-sm font-extrabold tracking-tight text-white/95">{cleanBrand}</span>
+            </div>
 
             <button
               type="button"
